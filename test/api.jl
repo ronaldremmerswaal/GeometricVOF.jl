@@ -14,7 +14,8 @@ end
     fractions = [ustrip(smeasure(plane, c) / smeasure(c)) for c in stencil]
     disc(x, y) = x^2 + y^2 - (0.8u"m")^2
 
-    function first_call_bytes(hexagon, stencil, fractions, plane, disc)
+    # `disc::F` forces specialisation on the function, as in `test/allocations.jl`.
+    function first_call_bytes(hexagon, stencil, fractions, plane, disc::F) where {F}
         ws = sizehint!(Workspace(hexagon); vertices=6, stencil_cells=9, nref=8)
         guess = PlanarHS(SVector(0.9, 0.1), 0.0u"m")
         a = @allocated lvira(guess, fractions[5], stencil[5], fractions, stencil; workspace=ws)
