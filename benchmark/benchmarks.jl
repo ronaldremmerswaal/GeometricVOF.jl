@@ -1,12 +1,11 @@
 # Reproducible microbenchmarks for the public 2D VOF operations. Run from the
-# repository root with `julia --project=. benchmark/benchmarks.jl`. The fixtures
+# repository root with `julia --project=benchmark benchmark/benchmarks.jl`. The fixtures
 # deliberately use a non-axis-aligned interface and reusable workspaces. This
 # makes regressions in the clipping/reconstruction hot path visible while keeping
 # setup out of the measurements.
 using BenchmarkTools
 using GeometricVOF
 using Meshes
-using Printf
 using StaticArrays
 using Unitful
 
@@ -51,11 +50,54 @@ const STENCIL_PARABOLA = Parabola(SVector(0.0, 1.0), 0.1u"m", -0.5u"m^-1", PARAB
 const STENCIL_FRACTIONS = [smeasure(STENCIL_PARABOLA, cell) / smeasure(cell)
     for cell in RECONSTRUCTION.cells]
 const STENCIL_WORKSPACE = StaticParabolicNgon(RECONSTRUCTION.central, STENCIL_PARABOLA)
+const TRIANGLE = Triangle((0., 0.), (1., 0.), (0., 1.))
+
+function lvira_sweep_fixture(; N=64)
+    R = 0.25u"m"
+    Φ(x, y) = (x - .5u"m")^2 + (y - .5u"m")^2 - R^2 * (1 + .1cos(.1 + 5atan(y - .5u"m", x - .5u"m")))^2
+
+    hx = 1.333333u"m" / N
+    hy = 0.966666u"m" / N
+    mesh = CartesianGrid((N, N), (0., 0.), (hx, hy))
+
+    inds = LinearIndices(size(mesh))
+    αs = reshape([smeasure(Φ, c) / smeasure(c) for c ∈ mesh], (N, N))
+
+    return (; mesh, inds, αs)
+end
+
+function lvira_sweep(mesh, inds, αs; α_tol=1E-8)
+    recons = PlanarHS[]
+    workspace = StaticNgon(mesh[1])
+    shift_workspace = MVector{30, Float64}(undef)
+    for i = 2 : size(inds, 1)-1, j = 2 : size(inds, 2)-1
+        if αs[i, j] < α_tol || αs[i, j] > 1 - α_tol
+            continue
+        end
+        c = mesh[i, j]
+        xc = centroid(c)
+        θ0 = atan(xc.coords.y, xc.coords.x) + .1
+        p0 = PlanarHS(SVector(cos(θ0), sin(θ0)), 0u"m")
+
+        p_recon = lvira(p0, αs[i, j], c, view(αs, i-1:i+1, j-1:j+1),
+            view(mesh, inds[i-1:i+1, j-1:j+1][:]);
+            workspace=workspace, shift_workspace=shift_workspace)
+        push!(recons, p_recon)
+    end
+
+    recons
+end
+
+const LVIRA_SWEEP = lvira_sweep_fixture()
 
 const SUITE = BenchmarkGroup()
 SUITE["clip"]["convenience"] = @benchmarkable intersect($QUAD, $HALFSPACE)
 SUITE["clip"]["workspace"] = @benchmarkable intersect!($CLIP_OUTPUT, $QUAD, $HALFSPACE)
 SUITE["clip"]["parabola_workspace"] = @benchmarkable intersect!($PARABOLA_OUTPUT, $QUAD, $PARABOLA)
+SUITE["clip"]["polygon_convenience"] = @benchmarkable intersect($QUAD, $TRIANGLE)
+SUITE["clip"]["polygon_workspace"] = @benchmarkable intersect!(
+    $CLIP_OUTPUT, $QUAD, $TRIANGLE; workspace=$CLIP_WORKSPACE,
+)
 SUITE["area"]["halfspace"] = @benchmarkable smeasure($HALFSPACE, $QUAD)
 SUITE["area"]["levelset"] = @benchmarkable smeasure($CURVED_LEVELSET, $QUAD)
 SUITE["area"]["parabola"] = @benchmarkable smeasure($PARABOLA, $QUAD; workspace=$PARABOLA_OUTPUT)
@@ -94,6 +136,9 @@ SUITE["reconstruction"]["prost"] = @benchmarkable prost(
     curvature_bounds=(-1u"m^-1", 1u"m^-1"), maxiters=100,
     workspace=$STENCIL_WORKSPACE,
 ) samples=1_000 evals=1
+SUITE["reconstruction"]["lvira_sweep_64x64"] = @benchmarkable lvira_sweep(
+    $LVIRA_SWEEP.mesh, $LVIRA_SWEEP.inds, $LVIRA_SWEEP.αs,
+) samples=200 evals=1
 
 if abspath(PROGRAM_FILE) == @__FILE__
     println("GeometricVOF 2D benchmark suite")
@@ -102,9 +147,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
     println("\nSummary (minimum time, allocation estimate)")
     for (group_name, group) in results
         for (name, trial) in group
-            println(rpad("$(group_name)/$(name)", 28),
+            println(rpad("$(group_name)/$(name)", 36),
                 rpad(BenchmarkTools.prettytime(minimum(trial).time), 14),
-                @sprintf("%d bytes", minimum(trial).memory))
+                rpad(string(minimum(trial).memory), 10), "bytes")
         end
     end
 end
