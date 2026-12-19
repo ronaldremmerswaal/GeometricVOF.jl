@@ -111,3 +111,163 @@
     @test prost_curve isa Parabola
     @test isapprox(smeasure(prost_curve, central) / smeasure(central), fractions[5]; rtol=100eps())
 end
+function _parabola_bf_square(θ, κ, s, N)
+    n1, n2 = cos(θ), sin(θ)
+    t1, t2 = -n2, n1
+    count = 0
+    @inbounds for j in 1:N
+        y = (j - 0.5) / N - 0.5
+        for i in 1:N
+            x = (i - 0.5) / N - 0.5
+            τ = t1 * x + t2 * y
+            if n1 * x + n2 * y - s + κ * τ^2 / 2 ≤ 0
+                count += 1
+            end
+        end
+    end
+    return count / (N * N)
+end
+
+function _parabola_bf_hexagon(θ, κ, s, vertices, N)
+    n1, n2 = cos(θ), sin(θ)
+    t1, t2 = -n2, n1
+    count = 0
+    @inbounds for j in 1:N
+        y = (j - 0.5) / N
+        for i in 1:N
+            x = (i - 0.5) / N
+            inside_poly = true
+            for k in eachindex(vertices)
+                x1, y1 = vertices[k]
+                x2, y2 = vertices[mod1(k + 1, length(vertices))]
+                if (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1) < 0
+                    inside_poly = false
+                    break
+                end
+            end
+            inside_poly || continue
+            xo, yo = x - 0.5, y - 0.5
+            τ = t1 * xo + t2 * yo
+            if n1 * xo + n2 * yo - s + κ * τ^2 / 2 ≤ 0
+                count += 1
+            end
+        end
+    end
+    return count / (N * N)
+end
+
+@testset "parabolic clipping matches brute force" begin
+    cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+    origin = Point(0.5, 0.5)
+    N = 300
+
+    # Verified example from the numerical audit (F1): the old shortcut returned
+    # the whole cell (1.0 m²) instead of about 0.994 m².
+    verified = Parabola(SVector(cos(1.197), sin(1.197)), 0.5325u"m", -2.89u"m^-1",
+        origin)
+    verified_area = ustrip(smeasure(verified, cell))
+    verified_bf = _parabola_bf_square(1.197, -2.89, 0.5325, 400)
+    @test abs(verified_area - verified_bf) ≤ 2e-3
+    @test abs(verified_area - 1.0) > 2e-3
+
+    rng = Random.Xoshiro(1)
+    for _ in 1:400
+        θ = 2π * rand(rng)
+        κ = 8 * (2rand(rng) - 1)
+        s = 0.8 * (2rand(rng) - 1)
+        p = Parabola(SVector(cos(θ), sin(θ)), s * u"m", κ * u"m^-1", origin)
+        reference = _parabola_bf_square(θ, κ, s, N)
+        @test abs(ustrip(smeasure(p, cell)) - reference) ≤ 2e-3
+    end
+
+    hex_vertices = [(0.5 + 0.5 * cos(2π * k / 6), 0.5 + 0.5 * sin(2π * k / 6))
+        for k in 0:5]
+    hexagon = Ngon(hex_vertices...)
+    rng_hex = Random.Xoshiro(2)
+    for _ in 1:100
+        θ = 2π * rand(rng_hex)
+        κ = 8 * (2rand(rng_hex) - 1)
+        s = 0.8 * (2rand(rng_hex) - 1)
+        p = Parabola(SVector(cos(θ), sin(θ)), s * u"m", κ * u"m^-1", origin)
+        reference = _parabola_bf_hexagon(θ, κ, s, hex_vertices, N)
+        @test abs(ustrip(smeasure(p, hexagon)) - reference) ≤ 2e-3
+    end
+end
+
+@testset "parabolic area constraint" begin
+    cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+    origin = Point(0.5, 0.5)
+    area = smeasure(cell)
+    rng = Random.Xoshiro(3)
+    for _ in 1:300
+        θ = 2π * rand(rng)
+        κ = 8 * (2rand(rng) - 1) * u"m^-1"
+        fraction = 0.02 + 0.96 * rand(rng)
+        p = GeometricVOF._parabola_with_area(θ, κ, fraction * area, cell, origin)
+        @test isapprox(smeasure(p, cell), fraction * area; atol=1e-10u"m^2")
+    end
+end
+
+@testset "offset invariance of moments" begin
+    h = 1e-2
+    offsets = (0.0, 1.0, 1e2, 1e4)
+
+    # Same straight-sided cell at increasing offsets.  The reference area uses
+    # the stored side length (X + h) - X, avoiding input rounding in X + h.
+    for X in offsets
+        cellX = Quadrangle((X, X), (X + h, X), (X + h, X + h), (X, X + h))
+        area, moment = moments(cellX)
+        dx = (X + h) - X
+        @test abs(ustrip(area) - dx^2) ≤ 1e-13 * dx^2
+        centroid = ustrip.(moment ./ area)
+        @test abs(centroid[1] - (X + h / 2)) ≤ 1e-12 * max(1, X)
+        @test abs(centroid[2] - (X + h / 2)) ≤ 1e-12 * max(1, X)
+    end
+
+    # Parabola-clipped cell translated rigidly with its origin.  Build the
+    # unshifted reference from the exact stored relative coordinates, so only
+    # the moments computation, not input rounding of X + h, is tested.
+    base_cell = Quadrangle((0, 0), (h, 0), (h, h), (0, h))
+    base_origin = Point(h / 2, h / 2)
+    θ0 = 0.4
+    κ0 = 20.0u"m^-1"
+    s0 = 2e-3u"m"
+    base_curve = Parabola(SVector(cos(θ0), sin(θ0)), s0, κ0, base_origin)
+    base_area, base_moment = moments(base_curve, base_cell)
+    base_centroid = ustrip.(base_moment ./ base_area)
+    for X in offsets
+        cellX = Quadrangle((X, X), (X + h, X), (X + h, X + h), (X, X + h))
+        originX = Point(X + h / 2, X + h / 2)
+        curveX = Parabola(SVector(cos(θ0), sin(θ0)), s0, κ0, originX)
+        areaX, momentX = moments(curveX, cellX)
+        dx = (X + h) - X
+        ox = ustrip(originX.coords.x) - X
+        local_cell = Quadrangle((0, 0), (dx, 0), (dx, dx), (0, dx))
+        local_origin = Point(ox, ox)
+        local_curve = Parabola(SVector(cos(θ0), sin(θ0)), s0, κ0, local_origin)
+        ref_area, _ = moments(local_curve, local_cell)
+        @test abs(ustrip(areaX) - ustrip(ref_area)) ≤ 1e-13 * ustrip(ref_area)
+        centroidX = ustrip.(momentX ./ areaX)
+        @test abs(centroidX[1] - (X + base_centroid[1])) ≤ 1e-12 * max(1, X)
+        @test abs(centroidX[2] - (X + base_centroid[2])) ≤ 1e-12 * max(1, X)
+    end
+end
+
+@testset "parabolic shift clamps roundoff area excess" begin
+    cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+    origin = Point(0.5, 0.5)
+    η = SVector(cos(0.3), sin(0.3))
+    κ = -2.0u"m^-1"
+    total_area = smeasure(cell)
+
+    high = GeometricVOF._parabolic_shift(cell, η, κ, origin,
+        total_area * (1 + 2eps()))
+    @test high isa Quantity
+    @test isfinite(ustrip(high))
+    low = GeometricVOF._parabolic_shift(cell, η, κ, origin,
+        -eps() * total_area)
+    @test low isa Quantity
+    @test isfinite(ustrip(low))
+    @test_throws DomainError GeometricVOF._parabolic_shift(cell, η, κ, origin,
+        1.01 * total_area)
+end
