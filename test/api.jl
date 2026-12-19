@@ -7,6 +7,30 @@
     @test Base.get_extension(GeometricVOF, :GeometricVOFOptimExt) !== nothing
 end
 
+@testset "sizehint! reserves storage up front" begin
+    hexagon = Ngon([Meshes.Point(cos(a), sin(a)) for a in range(0, 2π; length=7)[1:6]]...)
+    stencil = [Meshes.Translate(2.0i, 0.0)(hexagon) for i in -4:4]
+    plane = PlanarHS(SVector(1.0, 0.0), 0.3u"m")
+    fractions = [ustrip(smeasure(plane, c) / smeasure(c)) for c in stencil]
+    disc(x, y) = x^2 + y^2 - (0.8u"m")^2
+
+    function first_call_bytes(hexagon, stencil, fractions, plane, disc)
+        ws = sizehint!(Workspace(hexagon); vertices=6, stencil_cells=9, nref=8)
+        guess = PlanarHS(SVector(0.9, 0.1), 0.0u"m")
+        a = @allocated lvira(guess, fractions[5], stencil[5], fractions, stencil; workspace=ws)
+        b = @allocated smeasure(disc, hexagon; workspace=ws)
+        c = @allocated shift(hexagon, SVector(0.0, 1.0), 0.4smeasure(hexagon); workspace=ws)
+        return a, b, c
+    end
+    first_call_bytes(hexagon, stencil, fractions, plane, disc)   # compile
+    @test first_call_bytes(hexagon, stencil, fractions, plane, disc) == (0, 0, 0)
+
+    buffer = sizehint!(PolygonBuffer(hexagon; capacity=1), 12)
+    @test buffer isa PolygonBuffer
+    @test isempty(buffer)
+    @test_throws ArgumentError sizehint!(Workspace(hexagon); vertices=2)
+end
+
 @testset "stable 2D API" begin
     @test isdefined(GeometricVOF, :lvira)
 

@@ -23,6 +23,7 @@ export PlanarHS, Parabola, PolygonBuffer, ParabolicPolygonBuffer, Workspace,
 include("halfspace.jl")
 include("initialization.jl")
 include("parabola.jl")
+include("sizehint.jl")
 include("reconstruction.jl")
 include("donating_region.jl")
 include("utils.jl")

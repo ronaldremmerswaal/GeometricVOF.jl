@@ -34,6 +34,7 @@ Meshes.vertices
 Base.copy!
 Base.empty!
 Base.isempty
+Base.sizehint!
 ```
 
 ## Level sets
