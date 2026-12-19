@@ -99,7 +99,7 @@ function donating_region!(out::StaticNgon, s::Segment{𝔼{2}}, velo::AbstractVe
         n_y = normal_y(s_pre)
 
         volume_err = smeasure(out) - α
-        scaling = 2 *  volume_err / Meshes.measure(s_pre)
+        scaling = 2 * volume_err / swept_measure
 
         vmid_pre_x = (v1_pre.coords.x + v2_pre.coords.x) / 2 + n_x * scaling
         vmid_pre_y = (v1_pre.coords.y + v2_pre.coords.y) / 2 + n_y * scaling
