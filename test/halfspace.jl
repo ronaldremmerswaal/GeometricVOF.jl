@@ -47,6 +47,107 @@
         # Edge case: colinear to edge, but all outside
         tp = t ∩ complement(p)
         @test isnothing(tp)
+
+        # Repeated clip vertex is a zero-length clip edge and must be ignored
+        sq = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+        clip = Ngon((.2, .2), (.8, .2), (.8, .8), (.2, .8))
+        clip_rep = Ngon((.2, .2), (.2, .2), (.8, .2), (.8, .8), (.2, .8))
+        out = StaticNgon(sq, 16)
+        out_rep = StaticNgon(sq, 16)
+        intersect!(out, sq, clip)
+        intersect!(out_rep, sq, clip_rep)
+        @test isapprox(smeasure(out_rep), smeasure(out); rtol=10eps())
+        @test isapprox(smeasure(out_rep), 0.36u"m^2"; rtol=10eps())
+    end
+
+    @testset "interface_index on plane" begin
+        function check_interface_index(rng, ntests)
+            tol = 1e-12u"m"
+            checked = 0
+            bad = 0
+            for _ in 1:ntests
+                n = rand(rng, 3:8)
+                angles = sort(rand(rng, n) .* 2π)
+                cx, cy, R = 1.5, -0.7, 0.4
+                pts = [Point(cx + R * cos(a), cy + R * sin(a)) for a in angles]
+                rot = rand(rng, 1:n)
+                pts = [pts[mod1(rot + k - 1, n)] for k in 1:n]
+                poly = Ngon(pts...)
+                φ = 2π * rand(rng)
+                η = SVector(cos(φ), sin(φ))
+                kind = rand(rng, 1:4)
+                if kind == 1
+                    projs = [η[1] * v.coords.x + η[2] * v.coords.y for v in pts]
+                    s = minimum(projs) +
+                        rand(rng) * (maximum(projs) - minimum(projs))
+                elseif kind == 2 || kind == 4
+                    if kind == 4
+                        φ2 = 2π * rand(rng)
+                        η = SVector(cos(φ2), sin(φ2))
+                    end
+                    v = pts[rand(rng, 1:n)]
+                    s = η[1] * v.coords.x + η[2] * v.coords.y
+                else
+                    i, j = rand(rng, 1:n), rand(rng, 1:n)
+                    while j == i
+                        j = rand(rng, 1:n)
+                    end
+                    vi, vj = pts[i], pts[j]
+                    dx = ustrip(vj.coords.x - vi.coords.x)
+                    dy = ustrip(vj.coords.y - vi.coords.y)
+                    η = SVector(-dy, dx) / hypot(dx, dy)
+                    s = η[1] * vi.coords.x + η[2] * vi.coords.y
+                end
+                p = PlanarHS(η, s)
+                out = StaticNgon(poly)
+                intersect!(out, poly, p)
+                removed = any(v -> distance(p, v) > zero(distance(p, v)), pts)
+                0 < out.nr_verts && removed || continue
+                checked += 1
+                ii = out.interface_index
+                if ii == 0
+                    bad += 1
+                    continue
+                end
+                v1 = out.vertices[ii]
+                v2 = out.vertices[mod1(ii + 1, out.nr_verts)]
+                if abs(distance(p, v1)) > tol || abs(distance(p, v2)) > tol
+                    bad += 1
+                end
+            end
+            return bad, checked
+        end
+
+        bad, checked = check_interface_index(Random.Xoshiro(20261219), 5000)
+        @test checked > 0
+        @test bad == 0
+
+        # Reproducer: plane through two vertices, vertex list starting at (1,1)
+        sq = Quadrangle((1, 1), (0, 1), (0, 0), (1, 0))
+        p = PlanarHS(SVector(1, 1) / √2, (1 / √2)u"m")
+        out = StaticNgon(sq)
+        intersect!(out, sq, p)
+        ii = out.interface_index
+        @test ii > 0
+        @test abs(distance(p, out.vertices[ii])) ≤ 1e-12u"m"
+        @test abs(distance(p, out.vertices[mod1(ii + 1, out.nr_verts)])) ≤ 1e-12u"m"
+    end
+
+    @testset "clip capacity" begin
+        k = 3
+        pts = [(0.0, 0.0), (1.0, 0.0)]
+        for j in 0:k-1
+            push!(pts, (1 - (j + 0.5) / k, 1.0))
+            j < k - 1 && push!(pts, (1 - (j + 1) / k, 0.0))
+        end
+        comb = Ngon(pts...)
+        p = PlanarHS([0, 1], 0.7u"m")
+        out = StaticNgon(comb, 32)
+        intersect!(out, comb, p)
+        @test out.nr_verts == 10
+        @test isapprox(smeasure(out), 0.455u"m^2"; rtol=1e-12)
+        too_small = StaticNgon(comb, length(comb.vertices) + 1)
+        @test_throws ArgumentError intersect!(too_small, comb, p)
     end
 
     @testset "shift" begin
@@ -74,6 +175,41 @@
                     @test isapprox(s_comp, s_ref, rtol=100eps())
                 end
             end
+        end
+
+        # Roundoff-sized area excursions clamp to the extreme shifts
+        c = Quadrangle((3, 0), (5, 0), (5, 1), (3, 1))
+        A = 2u"m^2"
+        β = SVector(1.0, 0.0)
+        @test shift(c, β, A * (1 + 2eps())) ≈ 5u"m"
+        @test shift(c, β, -eps() * A) ≈ 3u"m"
+        @test_throws DomainError shift(c, β, 1.01A)
+    end
+
+    @testset "large offsets" begin
+        h = 1e-2u"m"
+        area = h^2
+        n = SVector(cos(0.7), sin(0.7))
+        for X in (0, 1, 1e2, 1e4)
+            x0 = X * u"m"
+            y0 = X * u"m"
+            cell = Quadrangle((x0, y0), (x0 + h, y0),
+                (x0 + h, y0 + h), (x0, y0 + h))
+            bx = [BigFloat(ustrip(v.coords.x)) for v in cell.vertices]
+            by = [BigFloat(ustrip(v.coords.y)) for v in cell.vertices]
+            ref_area = sum(bx[i] * by[mod1(i + 1, 4)] -
+                by[i] * bx[mod1(i + 1, 4)] for i in 1:4) / 2
+            rel = abs(BigFloat(ustrip(smeasure(cell))) - ref_area) / abs(ref_area)
+            @test rel ≤ 1e-13
+
+            buf = StaticNgon(cell)
+            GeometricVOF.copy!(buf, cell)
+            rel_buf = abs(BigFloat(ustrip(smeasure(buf))) - ref_area) / abs(ref_area)
+            @test rel_buf ≤ 1e-13
+
+            s = shift(cell, n, 0.3 * area)
+            frac = smeasure(PlanarHS(n, s), cell) / area
+            @test isapprox(frac, 0.3; atol=1e-9)
         end
     end
 end

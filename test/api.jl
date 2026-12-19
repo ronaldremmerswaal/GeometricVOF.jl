@@ -14,7 +14,7 @@
     @test clipped === workspace
     @test smeasure(plane, square) == smeasure(workspace)
     @test capacity(workspace) ≥ 5
-    @test_throws ArgumentError intersect!(StaticNgon(square, 4), square, plane)
+    @test_throws ArgumentError intersect!(StaticNgon(square, 3), square, plane)
 
     # Shift inversion respects the coordinate unit rather than assuming metres.
     cm_square = Quadrangle((0u"cm", 0u"cm"), (100u"cm", 0u"cm"),
@@ -33,4 +33,26 @@
 
     negative = Quadrangle((-3, -2), (-1, -2), (-1, -1), (-3, -1))
     @test GeometricVOF.shift_extrema(negative, SVector(1.0, 0.0)) == (-3u"m", -1u"m")
+end
+
+@testset "empty buffer measure type" begin
+    cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+    empty = StaticNgon(cell)
+    filled = StaticNgon(cell)
+    GeometricVOF.copy!(filled, cell)
+    @test empty.nr_verts == 0
+    m_empty = @inferred smeasure(empty)
+    m_filled = @inferred smeasure(filled)
+    @test typeof(m_empty) == typeof(m_filled)
+    @test m_empty == zero(m_filled)
+    @test m_filled == 1u"m^2"
+
+    cm_cell = Quadrangle((0u"cm", 0u"cm"), (100u"cm", 0u"cm"),
+        (100u"cm", 100u"cm"), (0u"cm", 100u"cm"))
+    cm_empty = StaticNgon(eltype(cm_cell.vertices))
+    m_cm_empty = @inferred smeasure(cm_empty)
+    m_cm_filled = @inferred smeasure(cm_cell)
+    @test typeof(m_cm_empty) == typeof(m_cm_filled)
+    @test m_cm_empty == zero(m_cm_filled)
+    @test isapprox(uconvert(u"cm^2", m_cm_filled), 10000u"cm^2"; rtol=10eps())
 end

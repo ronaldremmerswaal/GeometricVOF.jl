@@ -61,12 +61,13 @@ function _lvira_costfun(p::PlanarHS{2}, cs, αs, cmeasures, c_central; workspace
              tangent[2] * (ci1.coords.y + ci2.coords.y) / 2  # tangent ⋅ centroid(c_iface)
     for (c, α, cmeas) ∈ zip(cs, αs, cmeasures)
         intersect!(workspace, c, p)
+        ω = 1 / (α * (1 - α) + 1E-2)
         if workspace.nr_verts < 3
+            # A wholly excluded cell has clipped fraction 0, so its error is -α.
+            err += ω * α^2
             continue
         end
         err_local = smeasure(workspace) / cmeas - α
-
-        ω = 1 / (α * (1 - α) + 1E-2)
 
         # If workspace.interface_index == 0 then there is no interface inside this cell
         if workspace.interface_index > 0
@@ -178,7 +179,7 @@ Euclidean first-moment mismatch.
 function mof(p0::PlanarHS{2}, α::Real, first_moment, c::Ngon;
     workspace::StaticNgon=StaticNgon(c),
     shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, length(c.vertices)),
-    xatol::Real=√eps(Float64),
+    xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
     step_max::Real=.5,
     verbose::Bool=false,
@@ -219,7 +220,7 @@ coordinate frame and defaults to `centroid(cell)`.
 function pmof(p0::PlanarHS{2}, α::Real, first_moment, curvature::Quantity, c::Ngon;
     origin::Point=centroid(c),
     workspace::Union{Nothing,StaticParabolicNgon}=nothing,
-    xatol::Real=√eps(Float64),
+    xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
     step_max::Real=.5,
     verbose::Bool=false,
@@ -277,7 +278,7 @@ function plvira(p0::PlanarHS{2}, α::Real, curvature::Quantity, c::Ngon,
     cmeasures::AbstractArray{<:Quantity}=smeasure.(cs),
     origin::Point=centroid(c),
     workspace::Union{Nothing,StaticParabolicNgon}=nothing,
-    xatol::Real=√eps(Float64),
+    xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
     step_max::Real=.5,
     verbose::Bool=false,
