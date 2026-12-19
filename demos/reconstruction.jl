@@ -1,6 +1,7 @@
 using GeometricVOF
 using GLMakie
 using Meshes
+using StaticArrays
 using Unitful
 
 # The interface is a flower shape
@@ -21,12 +22,16 @@ viz!(ax, mesh, showsegments=true, color=:white, segmentcolor=:gray)
 αs = reshape([smeasure(Φ, c) / smeasure(c) for c ∈ mesh], (N, N))
 for i = 2 : N-1, j = 2 : N-1
     # On each interior cell the interface is reconstructed and plotted
+    if αs[i, j] ≤ 0 || αs[i, j] ≥ 1
+        continue
+    end
 
     c = mesh[i, j]
     xc = centroid(c)
     θ0 = atan(xc.coords.y, xc.coords.x) + .1
-    p0 = PlanarHS{2}(GeometricVOF.angle_to_normal(θ0), 0u"m")
-    p_recon = lvira(p0, αs[i, j], c, view(αs, i-1:i+1, j-1:j+1), view(mesh, i-1:i+1, j-1:j+1))
+    p0 = PlanarHS{2}(SVector(cos(θ0), sin(θ0)), 0u"m")
+    p_recon = lvira(p0, αs[i, j], c, view(αs, i-1:i+1, j-1:j+1),
+        view(mesh, vec(LinearIndices(size(mesh))[i-1:i+1, j-1:j+1])))
 
     cp = c ∩ p_recon
     if !isnothing(cp)

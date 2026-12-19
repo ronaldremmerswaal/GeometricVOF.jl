@@ -81,7 +81,8 @@ The reproducible suite covers planar and parabolic clipping, moments,
 area-to-shift inversion, and all reconstruction APIs:
 
 ```sh
-julia --project=. benchmark/benchmarks.jl
+julia --project=benchmark -e 'using Pkg; Pkg.instantiate()'
+julia --project=benchmark benchmark/benchmarks.jl
 ```
 
 See [benchmark/README.md](benchmark/README.md) for comparison guidance.

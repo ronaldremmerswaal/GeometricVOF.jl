@@ -8,7 +8,6 @@ using Roots
 using Optim
 using Unitful
 using StaticArrays
-using Printf
 
 export PlanarHS, Parabola, StaticNgon, StaticParabolicNgon, capacity
 export measure, intersect, intersect!, complement, shift, lvira, distance, donating_region,

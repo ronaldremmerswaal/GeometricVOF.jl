@@ -9,15 +9,8 @@ function brent_min(f_and_df::F, x0::Real; xatol::Real=√(eps(typeof(x0))), xrto
     x_prev, df_prev = x, df
     it = 1
 
-    if verbose
-        @printf("|       Starting iterations brent_min     |\n")
-        @printf("| %3s | %9s | %9s | %9s |\n", "it", "x", "f(x)", "df(x)")
-    end
-
     while df * df_prev > 0 && it < maxiters
-        if verbose
-            @printf("| %3d | %9.6f | %9.2e | %9.2e |\n", it, x, f, df)
-        end
+        verbose && @info "brent_min: Newton iteration" it x f df
 
         x_prev, df_prev = x, df
         step = - 2f / df
@@ -37,8 +30,7 @@ function brent_min(f_and_df::F, x0::Real; xatol::Real=√(eps(typeof(x0))), xrto
         if abs(df) > 100eps(typeof(df)) @warn "brent_min: failed to find a bracket, final x = $x, f = $f, df = $df" end
         return x
     elseif verbose
-        @printf("| %3d | %9.6f | %9.2e | %9.2e |\n", it, x, f, df)
-        @printf("|        Finished Newton iterations       |\n")
+        @info "brent_min: bracket found" it x f df
     end
 
     _brent_zero(x -> f_and_df(x)[2], x_prev, x, df_prev, df;
