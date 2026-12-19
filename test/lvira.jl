@@ -89,3 +89,54 @@ end
     # println("Rates: ", rates)
     @test all(rates .> 1.9)
 end
+
+@testset "lvira cost excluded neighbour" begin
+    mesh = CartesianGrid((3, 3), (0.0, 0.0), (1.0, 1.0))
+    cs = collect(mesh)
+    c_central = mesh[5]
+    cmeasures = smeasure.(cs)
+    p = PlanarHS(SVector(1.0, 1.0) / √2, (3.5 / √2)u"m")
+    clipped = [smeasure(p, c) / smeasure(c) for c in cs]
+    excluded = findall(iszero, clipped)
+    @test length(excluded) == 1
+
+    αs = copy(clipped)
+    αs[excluded[1]] = 0.5
+    err, _ = GeometricVOF.lvira_costfun(p, cs, αs, cmeasures, c_central;
+        workspace=StaticNgon(c_central))
+    ω(α) = 1 / (α * (1 - α) + 1e-2)
+    hand = sum(ω(αs[i]) * ((i in excluded ? 0.0 : clipped[i]) - αs[i])^2
+        for i in eachindex(cs))
+    @test isapprox(err, hand; rtol=1e-12)
+    @test isapprox(err, ω(0.5) * 0.5^2; rtol=1e-12)
+end
+
+@testset "lvira cost continuity" begin
+    mesh = CartesianGrid((3, 3), (0.0, 0.0), (1.0, 1.0))
+    cs = collect(mesh)
+    c_central = mesh[5]
+    cmeasures = smeasure.(cs)
+    αs = fill(0.5, length(cs))
+    ref_vol = 0.5 * smeasure(c_central)
+    N = 4000
+    Δθ = 2π / N
+    ws = StaticNgon(c_central)
+    costs = Vector{Float64}(undef, N)
+    for k in 0:N-1
+        θ = k * Δθ
+        p = PlanarHS(θ, ref_vol, c_central; workspace=ws)
+        costs[k + 1] = first(GeometricVOF.lvira_costfun(
+            p, cs, αs, cmeasures, c_central; workspace=ws))
+    end
+    maxjump = maximum(abs(costs[mod1(k + 1, N)] - costs[k]) for k in 1:N)
+    # Observed adjacent-angle slope is ~5.7; the old skipped-cell jump is
+    # ω(1/2)(1/2)^2 ≈ 0.96, i.e. a slope ≈ 610 at this Δθ.
+    C = 20.0
+    @test maxjump ≤ C * Δθ
+end
+
+@testset "brent_min bracket budget" begin
+    f_and_df(x) = (x^2 + 1, 2x)
+    x = GeometricVOF.brent_min(f_and_df, 1.0; maxiters=2, xatol=1e-10)
+    @test isapprox(x, 0.0; atol=1e-10)
+end
