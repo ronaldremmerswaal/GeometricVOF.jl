@@ -1,11 +1,24 @@
 """
-    lvira(initial, fraction, cell, neighbor_fractions, neighbor_cells;
-          areas=nothing, xatol, workspace)
+    lvira(initial::PlanarHS, fraction, cell, neighbor_fractions, neighbor_cells;
+          areas=nothing, xatol=√eps(), maxiters=25, step_max=0.5, workspace)
 
-Reconstruct a planar interface in `cell` with LVIRA. `fraction` must be
-strictly between zero and one. `areas` are the neighbor cell areas; when
-`nothing` they are computed into the workspace. Reuse the optional `Workspace`
-in a cell loop.
+Reconstruct a planar interface in the convex, counter-clockwise `cell` with
+LVIRA from a volume fraction `fraction` strictly between 0 and 1 and neighbor
+fractions `neighbor_fractions` over `neighbor_cells` (an indexable collection
+of cells). `areas` are the neighbor cell areas, computed into the workspace
+when `nothing`; `xatol` is the angle tolerance, `maxiters` and `step_max` bound
+the one-dimensional search, and a reusable `workspace::Workspace` makes cell
+loops allocation-free.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+truth = PlanarHS(SVector(cos(0.73), sin(0.73)), 0.12u"m")
+fractions = [smeasure(truth, c) / smeasure(c) for c in mesh]
+guess = PlanarHS(SVector(1.0, 0.0), 0u"m")
+plane = lvira(guess, fractions[5], mesh[5], fractions, view(mesh, 1:9))
+```
 """
 function lvira(p0::PlanarHS{2}, α_central::Real, c_central::Cell,
     αs::AbstractArray{<:Real}, cs;
@@ -210,12 +223,24 @@ function _planar_first_moment_angle_derivative(poly::PolygonBuffer, p::PlanarHS)
 end
 
 """
-    mof(initial, fraction, first_moment, cell; workspace, xatol)
+    mof(initial::PlanarHS, fraction, first_moment, cell; workspace, xatol=√eps(),
+        maxiters=25, step_max=0.5)
 
-Moment-of-fluid (MOF) reconstruction of a planar interface.  `first_moment`
-is the liquid first moment (not its centroid) in the global coordinate system.
-The returned `PlanarHS` has the requested liquid volume and minimizes the
-Euclidean first-moment mismatch.
+Reconstruct a planar interface in `cell` from a volume fraction strictly
+between 0 and 1 and the liquid `first_moment` (global `∫ x dA`, not its
+centroid). The returned `PlanarHS` has the requested liquid volume and
+minimizes the Euclidean first-moment mismatch; `xatol` is the angle tolerance,
+`maxiters` and `step_max` bound the search, and `workspace::Workspace` is
+reusable scratch storage.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+truth = PlanarHS(SVector(cos(0.7), sin(0.7)), 0.55u"m")
+α = smeasure(truth, cell) / smeasure(cell)
+plane = mof(PlanarHS(SVector(1.0, 0.0), 0u"m"), α, moments(truth, cell)[2], cell)
+```
 """
 function mof(p0::PlanarHS{2}, α::Real, first_moment, c::Cell;
     workspace::Workspace=Workspace(c),
@@ -242,12 +267,16 @@ function mof(p0::PlanarHS{2}, α::Real, first_moment, c::Cell;
 end
 
 """
-    pmof(initial, fraction, first_moment, curvature, cell; origin, workspace)
+    pmof(initial::PlanarHS, fraction, first_moment, curvature, cell;
+         origin=centroid(cell), workspace, xatol=√eps(), maxiters=25, step_max=0.5)
 
-Parabolic MOF (PMOF) reconstruction.  As in the restricted `Q²_κ` method in
-the paper, the curvature is an explicit input; volume fraction and first
-moment alone do not determine its sign.  `origin` only sets the local
-coordinate frame and defaults to the cell centroid.
+Parabolic MOF (PMOF) reconstruction in `cell` from a volume fraction strictly
+between 0 and 1, the global liquid `first_moment`, and a supplied `curvature`
+(inverse-length units; as in the restricted `Q²_κ` method volume fraction and
+first moment alone do not fix its sign). `origin` sets the local parabolic
+coordinate frame and defaults to the cell centroid; `workspace::Workspace` is
+reusable scratch storage and `xatol`, `maxiters`, `step_max` control the angle
+search.
 """
 function pmof(p0::PlanarHS{2}, α::Real, first_moment, curvature::Quantity, c::Cell;
     origin::Point=_cell_centroid(c),
@@ -304,12 +333,17 @@ function _parabolic_lvira_costfun(p::Parabola, fractions, central::Cell,
 end
 
 """
-    plvira(initial, fraction, curvature, cell, neighbor_fractions, neighbor_cells;
-           areas=nothing, origin, xatol, workspace)
+    plvira(initial::PlanarHS, fraction, curvature, cell, neighbor_fractions,
+           neighbor_cells; areas=nothing, origin=centroid(cell), xatol=√eps(),
+           maxiters=25, step_max=0.5, workspace)
 
-Parabolic LVIRA (PLVIRA) reconstruction with a supplied curvature.  It fits
-the volume fractions in the neighboring stencil while enforcing the central
-cell fraction exactly. `origin` defaults to the cell centroid.
+Parabolic LVIRA (PLVIRA) reconstruction in `cell` with a supplied `curvature`
+(inverse-length units), a central volume fraction strictly between 0 and 1,
+and neighbor fractions over `neighbor_cells`, enforcing the central cell
+fraction exactly. `areas` are neighbor cell areas computed into the workspace
+when `nothing`; `origin` sets the local frame (default cell centroid); `xatol`,
+`maxiters`, `step_max` control the search and `workspace::Workspace` is
+reusable scratch storage.
 """
 function plvira(p0::PlanarHS{2}, α::Real, curvature::Quantity, c::Cell,
     αs::AbstractArray{<:Real}, cs;
@@ -336,53 +370,33 @@ function plvira(p0::PlanarHS{2}, α::Real, curvature::Quantity, c::Cell,
 end
 
 """
-    prost(initial, fraction, cell, neighbor_fractions, neighbor_cells;
-          curvature_bounds, areas=nothing, origin)
+    prost(initial::PlanarHS, fraction, cell, neighbor_fractions, neighbor_cells;
+          curvature_bounds=(-8/√A, 8/√A), areas=nothing, origin=centroid(cell),
+          maxiters=100, workspace)
 
-Full quadratic (`Q²`) parabolic reconstruction.  PROST jointly searches the
-normal and curvature that minimize the LVIRA volume mismatch.  Supplying
-physical `curvature_bounds` is recommended when a stencil has more than one
-plausible parabolic fit. The coupled solve is performed by `Optim.jl`'s
-bounded L-BFGS implementation using the analytic cost gradient. `origin`
-defaults to the cell centroid.
+Full quadratic (`Q²`) parabolic reconstruction in `cell` from a central volume
+fraction strictly between 0 and 1 and neighbor fractions over
+`neighbor_cells`. PROST jointly searches the normal and curvature minimizing
+the LVIRA volume mismatch with Optim.jl's bounded L-BFGS using the analytic
+cost gradient; `using Optim` must be run first (otherwise this function throws
+an `ArgumentError`). `curvature_bounds` are physical inverse-length bounds
+(default `±8/√A` with `A = smeasure(cell)`); `areas` are neighbor cell areas
+computed into the workspace when `nothing`; `origin` defaults to the cell
+centroid; `maxiters` limits Optim iterations and `workspace::Workspace` is
+reusable scratch storage.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful, Optim
+mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+truth = Parabola(SVector(0.0, 1.0), 0.1u"m", -0.5u"m^-1", Point(0u"m", 0u"m"))
+fractions = [smeasure(truth, c) / smeasure(c) for c in mesh]
+guess = PlanarHS(SVector(1.0, 0.0), 0u"m")
+curve = prost(guess, fractions[5], mesh[5], fractions, view(mesh, 1:9);
+              curvature_bounds=(-1u"m^-1", 1u"m^-1"))
+```
 """
-function prost(p0::PlanarHS{2}, α::Real, c::Cell,
-    αs::AbstractArray{<:Real}, cs;
-    curvature_bounds=nothing,
-    areas::Union{Nothing,AbstractArray}=nothing,
-    origin::Point=_cell_centroid(c),
-    workspace::Workspace=Workspace(c),
-    maxiters::Integer=100,
-)
-    _validate_fraction(α)
-    _validate_stencil_lengths(αs, cs, areas)
-    _gather_stencil!(workspace, cs, areas)
-    target_area = α * smeasure(c)
-    scale = sqrt(abs(smeasure(c)))
-    raw_κbounds = isnothing(curvature_bounds) ? (-8 / scale, 8 / scale) : curvature_bounds
-    κbounds = (float(raw_κbounds[1]), float(raw_κbounds[2]))
-    κbounds[1] < κbounds[2] || throw(ArgumentError("curvature_bounds must be increasing"))
-    θ0 = normal_to_angle(p0.𝛈)
-    function cost_and_gradient(x)
-        θ, scaled_curvature = x
-        κ = scaled_curvature / scale
-        p = _parabola_with_area(θ, κ, target_area, c, origin; workspace=workspace)
-        cost, dangle, dcurvature = _parabolic_lvira_costfun(p, αs, c, workspace)
-        return cost, dangle, dcurvature / scale
-    end
-    objective(x) = first(cost_and_gradient(x))
-    function gradient!(storage, x)
-        _, dangle, dcurvature = cost_and_gradient(x)
-        storage[1] = dangle
-        storage[2] = dcurvature
-        return storage
-    end
-    lower = [θ0 - π, ustrip(κbounds[1] * scale)]
-    upper = [θ0 + π, ustrip(κbounds[2] * scale)]
-    initial = [θ0, clamp(0.0, lower[2], upper[2])]
-    result = Optim.optimize(objective, gradient!, lower, upper, initial,
-        Optim.Fminbox(Optim.LBFGS(linesearch=Optim.LineSearches.BackTracking())),
-        Optim.Options(iterations=maxiters))
-    θ, scaled_curvature = Optim.minimizer(result)
-    return _parabola_with_area(θ, scaled_curvature / scale, target_area, c, origin; workspace=workspace)
-end
+function prost end
+
+prost(args...; kwargs...) =
+    throw(ArgumentError("prost needs Optim.jl: run `using Optim` first"))

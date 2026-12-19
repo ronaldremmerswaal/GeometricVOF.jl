@@ -114,8 +114,8 @@
     @test isapprox(plvira_curve.𝛈, stencil_curve.𝛈; atol=5e-4)
     @test isapprox(smeasure(plvira_curve, central) / smeasure(central), fractions[5]; rtol=100eps())
 
-    prost_curve = prost(PlanarHS([1.0, 0.0], 0u"m"), fractions[5], central,
-        fractions, view(mesh, 1:9); areas=stencil_areas, origin=origin,
+    prost_curve = @inferred prost(PlanarHS([1.0, 0.0], 0u"m"), fractions[5],
+        central, fractions, view(mesh, 1:9); areas=stencil_areas, origin=origin,
         curvature_bounds=(-1u"m^-1", 1u"m^-1"), maxiters=50)
     @test prost_curve isa Parabola
     @test isapprox(smeasure(prost_curve, central) / smeasure(central), fractions[5]; rtol=100eps())

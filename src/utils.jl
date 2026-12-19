@@ -8,11 +8,24 @@ end
 end
 
 """
-    symmetric_difference(Φ, p, c; nref, workspace)
+    symmetric_difference(Φ, p::PlanarHS, cell; nref=8, workspace)
+    symmetric_difference(p1::PlanarHS, p2::PlanarHS, cell; workspace)
 
-Computes the area of the symmetric difference between the level set Φ and the halfspace
-defined by `p` within `c`. I.e. the following symmetric difference is computed
-    {𝐱 ∈ c | Φ(𝐱) ≤ 0} Δ {𝐱 ∈ c | p.𝛈 ⋅ 𝐱 - p.shift ≤ 0}
+Return the area (squared length units) of the symmetric difference inside the
+convex, counter-clockwise `cell` between two regions: either the level set `Φ`
+and the half-space `p`, or the half-spaces `p1` and `p2`. For real-valued `Φ`,
+`Φ(x, y) ≤ 0` is inside; for a Boolean predicate, `true` is inside. `nref` is
+the number of edge subdivisions used for the level-set area and `workspace` is
+reusable scratch storage.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+p1 = PlanarHS(SVector(0.0, 1.0), 0.5u"m")
+p2 = PlanarHS(SVector(0.0, 1.0), 0.4u"m")
+symmetric_difference(p1, p2, cell)   # 0.1 m²
+```
 """
 function symmetric_difference(Φ::F, p::PlanarHS{2}, c::Cell;
     nref::Int=8,
@@ -56,13 +69,6 @@ function _symmetric_difference(p1::PlanarHS{2}, p2::PlanarHS{2}, c::Cell,
     return M
 end
 
-"""
-    symmetric_difference(p1, p2, c; workspace)
-
-Computes the area of the symmetric difference between the halfspace defined by p1 and p2
-within c. I.e. the following symmetric difference is computed
-    {𝐱 ∈ c | p1.𝛈 ⋅ 𝐱 - p1.shift ≤ 0} Δ {𝐱 ∈ c | p2.𝛈 ⋅ 𝐱 - p2.shift ≤ 0}
-"""
 function symmetric_difference(p1::PlanarHS{2}, p2::PlanarHS{2}, c::Cell;
     workspace::Workspace=Workspace(c))
     return _symmetric_difference(p1, p2, c, workspace)
@@ -74,15 +80,20 @@ function symmetric_difference(p1::PlanarHS{2}, p2::PlanarHS{2}, c::Ngon;
 end
 
 """
-    moments(c)
+    moments(cell_or_buffer)
+    moments(region, cell; workspace)
 
-Zeroth and first order moments of a polygonal `c`.
+Return `(area, first_moment)` for a polygon cell or buffer or for the part of
+the convex, counter-clockwise `cell` where `region` (`PlanarHS` or `Parabola`)
+is liquid. `area` is the signed area and `first_moment` is the global first
+moment `∫ x dA` in global coordinates (not relative to the centroid), with
+units of area times length. `workspace::Workspace` is reusable scratch storage.
 
 # Examples
-```julia-repl
-julia> poly = Triangle((0, 0), (1, 0), (0, 1))
-julia> moments(poly)
-(0.5 m^2, [0.16666666666666666 m^3, 0.16666666666666666 m^3])
+```julia
+using GeometricVOF, Meshes, Unitful
+cell = Triangle((0, 0), (1, 0), (0, 1))
+area, moment = moments(cell)   # (0.5 m², [1/6, 1/6] m³)
 ```
 """
 function moments(c::Cell)

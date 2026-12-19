@@ -18,7 +18,7 @@
 
         # The third edge of the new polygon coincides with the HalfSpace
         e1 = Segment(cp.vertices[3], cp.vertices[4])
-        @test GeometricVOF.normal(e1) == p.𝛈
+        @test GeometricVOF._edge_normal(e1.vertices[1], e1.vertices[2]) == p.𝛈
 
         # Triangle to Quadrangle
         p = PlanarHS([1, 0], .5u"m")
@@ -27,7 +27,7 @@
 
         # The second edge of the new polygon coincides with the HalfSpace
         e1 = Segment(tp.vertices[2], tp.vertices[3])
-        @test GeometricVOF.normal(e1) == p.𝛈
+        @test GeometricVOF._edge_normal(e1.vertices[1], e1.vertices[2]) == p.𝛈
 
         # Non-convex case
         nc = Ngon((0, 0), (1, 0), (.5, .5), (1, 1), (0, 1))
@@ -37,7 +37,7 @@
 
         # The second edge of the new polygon coincides with the HalfSpace
         e1 = Segment(ncp.vertices[2], ncp.vertices[3])
-        @test GeometricVOF.normal(e1) == p.𝛈
+        @test GeometricVOF._edge_normal(e1.vertices[1], e1.vertices[2]) == p.𝛈
 
         # Edge case: colinear to edge, but all inside
         p = PlanarHS([1, 1] / √2, √.5u"m")

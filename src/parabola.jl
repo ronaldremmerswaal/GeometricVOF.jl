@@ -1,10 +1,20 @@
 """
     Parabola(normal, shift, curvature, origin)
 
-An oriented parabolic interface in two dimensions.  Its liquid side is
-``normal ⋅ (x - origin) - shift + curvature / 2 * (tangent ⋅ (x - origin))^2 ≤ 0``.
-`normal` is unit length, `curvature` has inverse-length units, and `origin`
+An oriented parabolic interface in two dimensions. Its liquid side is
+`normal ⋅ (x - origin) - shift + curvature / 2 * (tangent ⋅ (x - origin))^2 ≤ 0`
+with `tangent = (-normal[2], normal[1])`. `normal` is unit length, `shift` and
+`origin` carry length units, and `curvature` has inverse-length units. `origin`
 is the point about which the local parabolic coordinates are measured.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+origin = Point(0u"m", 0u"m")
+curve = Parabola(SVector(0.0, 1.0), 0.4u"m", -0.2u"m^-1", origin)
+area = smeasure(curve, cell)
+```
 """
 struct Parabola{T<:Real,S<:Quantity,K<:Quantity,P<:Point}
     𝛈::SVector{2,T}
@@ -27,7 +37,6 @@ function Base.convert(::Type{Parabola{T,S,K,P}}, p::Parabola) where
 end
 
 normal(p::Parabola) = p.𝛈
-tangent(p::Parabola) = SVector(-p.𝛈[2], p.𝛈[1])
 complement(p::Parabola) = Parabola(-p.𝛈, -p.shift, -p.curvature, p.origin)
 
 @inline function distance(p::Parabola, x::Point)
@@ -41,11 +50,12 @@ end
     ParabolicPolygonBuffer(point_type; capacity=32)
     ParabolicPolygonBuffer(cell; capacity=max(8, 3 * number of cell vertices))
 
-Growable polygonal representation of a clipped parabolic region. Each entry in
-`parabolic_faces` describes the edge beginning at the corresponding vertex; a
-`true` value means that edge is the parabolic arc rather than the straight
-chord joining its endpoints. Storage grows on demand and a warmed buffer does
-not allocate. A buffer must not be shared between concurrent tasks.
+Growable polygonal representation of a clipped parabolic region. `capacity`
+sets the initial storage for vertices and arc flags, which grow on demand so a
+warmed buffer does not allocate. Each entry in `parabolic_faces` describes the
+edge beginning at the corresponding vertex; `true` means that edge is the
+parabolic arc rather than the straight chord joining its endpoints. A buffer
+must not be shared between concurrent tasks.
 """
 mutable struct ParabolicPolygonBuffer{P<:Point, C<:Parabola, M}
     const vertices::Vector{P}
@@ -83,7 +93,6 @@ end
 ParabolicPolygonBuffer(c::Cell; capacity::Integer=max(8, 3 * length(_vertices(c)))) =
     ParabolicPolygonBuffer(_point_type(c); capacity=capacity)
 
-"""Number of vertices currently stored in `buffer`."""
 nvertices(buffer::ParabolicPolygonBuffer) = buffer.nr_verts
 
 @inline function _ensure_capacity!(buffer::ParabolicPolygonBuffer, required::Integer)
@@ -412,12 +421,13 @@ function _clip_negative_parabola!(out::ParabolicPolygonBuffer, verts, p::Parabol
 end
 
 """
-    intersect!(out, polygon, parabola)
+    intersect!(out::ParabolicPolygonBuffer, cell, parabola::Parabola)
 
-Clip a polygon to the liquid side of a parabola.  The output retains which
-faces are arcs, so `smeasure(out)` and `moments(out)` are exact up to floating
-point round-off.  The implementation clips the complement for positive
-curvature, where the retained side can otherwise be non-convex.
+Clip the convex, counter-clockwise `cell` to the liquid side of `parabola`,
+store the result in `out`, and return `out`. The output retains which faces are
+arcs, so `smeasure(out)` and `moments(out)` are exact up to floating-point
+round-off; the implementation clips the complement for positive curvature,
+where the retained side can otherwise be non-convex.
 """
 function Base.intersect!(out::ParabolicPolygonBuffer, c::Cell, p::Parabola)
     p = convert(typeof(out.curve), p)
@@ -429,6 +439,14 @@ function Base.intersect!(out::ParabolicPolygonBuffer, c::Cell, p::Parabola)
     return _clip_negative_parabola!(out, _vertices(c), pwork)
 end
 
+"""
+    intersect(cell, parabola::Parabola)
+
+Return the part of a convex, counter-clockwise `cell` on the liquid side of
+`parabola` as a `ParabolicPolygonBuffer`; the buffer has fewer than three
+vertices when the intersection is empty. Use `intersect!` with a reusable
+buffer in hot loops.
+"""
 function Base.intersect(c::Cell, p::Parabola)
     out = ParabolicPolygonBuffer(c)
     return intersect!(out, c, p)

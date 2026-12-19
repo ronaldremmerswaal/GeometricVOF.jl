@@ -48,12 +48,12 @@ function _alloc_symmetric_difference(p1, p2, cell, workspace)
     return @allocated symmetric_difference(p1, p2, cell; workspace=workspace)
 end
 
-function _alloc_smeasure_levelset(Φ, cell, workspace)
+function _alloc_smeasure_levelset(Φ::F, cell, workspace) where {F}
     smeasure(Φ, cell; workspace=workspace)
     return @allocated smeasure(Φ, cell; workspace=workspace)
 end
 
-function _alloc_symmetric_difference_levelset(Φ, p, cell, workspace)
+function _alloc_symmetric_difference_levelset(Φ::F, p, cell, workspace) where {F}
     symmetric_difference(Φ, p, cell; workspace=workspace)
     return @allocated symmetric_difference(Φ, p, cell; workspace=workspace)
 end

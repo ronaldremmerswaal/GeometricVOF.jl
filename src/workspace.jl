@@ -3,12 +3,21 @@
     Workspace(cell)
 
 Reusable scratch storage for clipping, shifting, stencil gathering in the
-reconstructions, and level-set initialization. Every internal vector grows on
-demand, so a workspace never throws for being too small, and a warmed workspace
-performs no heap allocations in the public kernels.
+reconstructions, and level-set initialization; `cell` sets only the point type.
+Every internal vector grows on demand, so a workspace never throws for being
+too small, and a warmed workspace performs no heap allocations in the public
+kernels (except `prost`, which delegates to Optim.jl). A `Workspace` owns
+mutable buffers and must not be shared between concurrent tasks; use one
+workspace per task or chunk.
 
-A `Workspace` owns mutable buffers and must not be shared between tasks that
-run concurrently; use one workspace per task or chunk.
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+ws = Workspace(cell)
+hs = PlanarHS(SVector(1.0, 0.0), 0.4u"m")
+area = smeasure(hs, cell; workspace=ws)
+```
 """
 struct Workspace{P<:Point, T<:AbstractFloat, PB, A}
     clip::PolygonBuffer{P}

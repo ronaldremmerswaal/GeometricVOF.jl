@@ -1,26 +1,8 @@
-tangent(s::Segment{𝔼{2}}) = tangent!(zeros(2), s)
-
-function tangent!(𝛕::AbstractVector, s::Segment{𝔼{2}})
-    𝛕[1] = ustrip(s.vertices[2].coords.x - s.vertices[1].coords.x)
-    𝛕[2] = ustrip(s.vertices[2].coords.y - s.vertices[1].coords.y)
-    normalize!(𝛕)
-end
-
-
-normal_x(s::Segment{𝔼{2}}) = ustrip(s.vertices[2].coords.y - s.vertices[1].coords.y) / √(ustrip(s.vertices[2].coords.x - s.vertices[1].coords.x)^2 + ustrip(s.vertices[2].coords.y - s.vertices[1].coords.y)^2)
-normal_y(s::Segment{𝔼{2}}) = -ustrip(s.vertices[2].coords.x - s.vertices[1].coords.x) / √(ustrip(s.vertices[2].coords.x - s.vertices[1].coords.x)^2 + ustrip(s.vertices[2].coords.y - s.vertices[1].coords.y)^2)
-
-normal(s::Segment{𝔼{2}}) = normal!(zeros(2), s)
-function normal!(𝛈::AbstractVector, s::Segment{𝔼{2}})
-    tangent!(𝛈, s)
-    𝛈[1], 𝛈[2] = 𝛈[2], -𝛈[1]
-    𝛈
-end
-
 """
-    smeasure(p)
+    smeasure(p::PolyArea)
 
-Signed measure of PolyArea `p`.
+Return the signed area of the Meshes.jl `PolyArea` `p`, summing the signed
+areas of its rings.
 """
 function smeasure(p::PolyArea)
     if isempty(p.rings)
@@ -34,12 +16,48 @@ function smeasure(p::PolyArea)
     M
 end
 
+"""
+    donating_region(face::Segment, velocities, dt; area=nothing)
+
+Convenience form of `donating_region!` that allocates a `PolygonBuffer` and
+returns the swept donating region as a Meshes `Ngon` (or `nothing` if fewer
+than three vertices result). `velocities` is a pair of 2-vectors (tuple or
+array) for the two vertices of `face`, `dt` is a time quantity, and `area`
+optionally fixes the signed swept area.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, Unitful
+face = Segment((0, 0), (0, 1))
+velocities = (u"m/s" * [1.0, 0.0], u"m/s" * [1.0, 0.0])
+dr = donating_region(face, velocities, 0.1u"s"; area=0.125u"m^2")
+```
+"""
 function donating_region(s::Segment{𝔼{2}}, velo, dt::Quantity;
     area::Union{Nothing, Quantity}=nothing)
     out = PolygonBuffer(eltype(s.vertices))
-    Ngon(donating_region!(out, s, velo, dt; area=area))
+    _to_ngon(donating_region!(out, s, velo, dt; area=area))
 end
 
+"""
+    donating_region!(out::PolygonBuffer, face::Segment, velocities, dt;
+                     area=nothing)
+
+Compute the donating region swept by `face` over time step `dt` and store it in
+`out`, returning `out`. `velocities` is a pair of 2-vectors (tuple or array) for
+the two endpoints of `face`; `area::Union{Nothing,Quantity}=nothing` optionally
+adjusts the swept polygon so its signed area equals `area` (otherwise no
+correction is made).
+
+# Examples
+```julia
+using GeometricVOF, Meshes, Unitful
+face = Segment((0, 0), (0, 1))
+velocities = (u"m/s" * [1.0, 0.0], u"m/s" * [1.0, 0.0])
+out = PolygonBuffer(eltype(face.vertices))
+donating_region!(out, face, velocities, 0.1u"s"; area=0.125u"m^2")
+```
+"""
 function donating_region!(out::PolygonBuffer, s::Segment{𝔼{2}}, velo,
     dt::Quantity; area::Union{Nothing, Quantity}=nothing)
 
@@ -62,14 +80,13 @@ function donating_region!(out::PolygonBuffer, s::Segment{𝔼{2}}, velo,
            16 * eps(float(typeof(ustrip(face_measure)))) * ustrip(face_measure)
             return out
         end
-        n_x = normal_x(s_pre)
-        n_y = normal_y(s_pre)
+        𝛈 = _edge_normal(v1_pre, v2_pre)
 
         volume_err = smeasure(out) - area
         scaling = 2 * volume_err / swept_measure
 
-        vmid_pre_x = (v1_pre.coords.x + v2_pre.coords.x) / 2 + n_x * scaling
-        vmid_pre_y = (v1_pre.coords.y + v2_pre.coords.y) / 2 + n_y * scaling
+        vmid_pre_x = (v1_pre.coords.x + v2_pre.coords.x) / 2 + 𝛈[1] * scaling
+        vmid_pre_y = (v1_pre.coords.y + v2_pre.coords.y) / 2 + 𝛈[2] * scaling
 
         _ensure_capacity!(out, 5)
         out.vertices[4] = Point(vmid_pre_x, vmid_pre_y)

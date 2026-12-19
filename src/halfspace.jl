@@ -52,18 +52,48 @@ PolygonBuffer(c::Cell; capacity::Integer=max(8, 3 * length(_vertices(c)))) =
     return Point(sx / n, sy / n)
 end
 
-"""Number of vertices currently stored in `buffer`."""
+"""
+    nvertices(buffer::PolygonBuffer)
+    nvertices(buffer::ParabolicPolygonBuffer)
+
+Return the number of vertices currently stored in `buffer`.
+"""
 nvertices(buffer::PolygonBuffer) = buffer.nr_verts
 
-"""Return whether `buffer` contains no vertices."""
+"""
+    Base.isempty(buffer::PolygonBuffer)
+
+Return whether `buffer` contains no vertices.
+"""
 Base.isempty(buffer::PolygonBuffer) = buffer.nr_verts == 0
 
-"""Reset `buffer` to empty, clearing its interface index."""
+"""
+    Base.empty!(buffer::PolygonBuffer)
+
+Reset `buffer` to zero vertices, clearing its interface index, and return it.
+"""
 Base.empty!(buffer::PolygonBuffer) =
     (buffer.nr_verts = 0; buffer.interface_index = 0; buffer)
 
-"""Return a view of the filled vertex storage of `buffer`."""
+"""
+    Meshes.vertices(buffer::PolygonBuffer)
+
+Return a view of the filled vertex storage of `buffer`; the view aliases the
+buffer and is invalidated when the buffer grows.
+"""
 Meshes.vertices(buffer::PolygonBuffer) = view(buffer.vertices, 1:buffer.nr_verts)
+
+@inline function _edge_tangent(v1::Point, v2::Point)
+    dx = ustrip(v2.coords.x - v1.coords.x)
+    dy = ustrip(v2.coords.y - v1.coords.y)
+    invlen = inv(hypot(dx, dy))
+    return SVector{2}(dx * invlen, dy * invlen)
+end
+
+@inline function _edge_normal(v1::Point, v2::Point)
+    𝛕 = _edge_tangent(v1, v2)
+    return SVector{2}(𝛕[2], -𝛕[1])
+end
 
 @inline function _ensure_capacity!(buffer::PolygonBuffer, required::Integer)
     length(buffer.vertices) < required &&
@@ -81,10 +111,21 @@ import Meshes: Ngon
     PlanarHS(normal, shift)
     PlanarHS(angle, area, cell; workspace)
 
-A two-dimensional half-space satisfying `normal ⋅ x ≤ shift`. Normals are
-stored as immutable `SVector`s, including when constructed from ordinary
-vectors. The three-argument form computes the shift that encloses `area` of
-`cell`; `normal` is generated from `angle` and is therefore unit length.
+A two-dimensional half-space whose liquid side is `normal ⋅ x ≤ shift`; `shift`
+carries length units and `area` has area units. Normals are stored as immutable
+`SVector`s, including when constructed from ordinary vectors. In the
+three-argument form `normal = (cos(angle), sin(angle))` is unit length and
+`shift` encloses `area` of the convex, counter-clockwise `cell`;
+`workspace::Workspace` is optional reusable scratch storage.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+hs = PlanarHS(SVector(1.0, 0.0), 0.4u"m")   # x ≤ 0.4 m
+area = smeasure(hs, cell)                    # 0.4 m²
+hs_area = PlanarHS(0.0, 0.25u"m^2", cell)   # shift so the area is 0.25 m²
+```
 """
 struct PlanarHS{D, T<:Real, Q<:Quantity} <: HalfSpace{D}
     𝛈::SVector{D, T}
@@ -100,11 +141,30 @@ function PlanarHS{D}(𝛈::AbstractVector{T}, shift::Q) where {D, T<:Real, Q<:Qu
     return PlanarHS{D, T, Q}(SVector{D, T}(𝛈), shift)
 end
 
-"""Return the outward normal of a planar half-space."""
+"""
+    normal(region)
+
+Return the outward unit normal of a region: the stored normal of a `PlanarHS`
+(unit length when built from an angle) or of a `Parabola`.
+"""
 normal(p::PlanarHS) = p.𝛈
 
+"""
+    complement(region)
+
+Return the complementary region on the other side of the interface; for a
+`PlanarHS` this is `PlanarHS(-normal, -shift)` and for a `Parabola` the sign of
+the curvature is flipped as well.
+"""
 complement(p::PlanarHS) = PlanarHS(-p.𝛈, -p.shift)
 
+"""
+    distance(region, point)
+
+Signed level-set value of `region` at `point`: negative inside the liquid side
+and positive outside. For a `PlanarHS` it is `normal ⋅ point - shift` in length
+units; for a `Parabola` it adds the curvature term.
+"""
 @inline distance(p::PlanarHS{2}, x::Point) =
     p.𝛈[1] * x.coords.x + p.𝛈[2] * x.coords.y - p.shift
 
@@ -123,16 +183,19 @@ end
 import Base: intersect
 
 """
-    intersect(cell, halfspace)
+    intersect(cell, halfspace::PlanarHS)
 
-Return the part of a 2D cell inside `halfspace`, or `nothing` when it is
-empty. Use `intersect!` with a `PolygonBuffer` when this is a hot path.
+Return the part of a convex, counter-clockwise `cell` inside `halfspace` as a
+Meshes `Ngon`, or `nothing` when the intersection has fewer than three
+vertices. Use `intersect!` with a `PolygonBuffer` in hot loops.
 """
 Base.intersect(c::Cell, p::PlanarHS{2}) =
-    Ngon(Base.intersect!(PolygonBuffer(c), c, p))
+    _to_ngon(Base.intersect!(PolygonBuffer(c), c, p))
 
-Ngon(poly::PolygonBuffer) =
-    poly.nr_verts < 3 ? nothing : Ngon(poly.vertices[1:poly.nr_verts]...)
+@inline function _to_ngon(poly::PolygonBuffer)
+    poly.nr_verts < 3 && return nothing
+    return Ngon(poly.vertices[1:poly.nr_verts]...)
+end
 
 @inline function _push_vertex!(out::PolygonBuffer, vertex::Point)
     if out.nr_verts == length(out.vertices)
@@ -213,13 +276,26 @@ end
     return out
 end
 
+"""
+    intersect!(out::PolygonBuffer, subject, halfspace::PlanarHS; tol)
+
+Clip the convex, counter-clockwise `subject` (an `Ngon`, `PolygonBuffer`, point
+vector or point tuple) to `normal ⋅ x ≤ shift`, store the result in `out`, and
+return `out`. `tol` is the dimensionless vertex-coincidence tolerance along a
+cut edge; the intersection index records the cut edge for reconstructions.
+"""
 function Base.intersect!(out::PolygonBuffer{P}, c::Cell, p::PlanarHS{2};
     tol::Real=_coord_tol(_point_type(c)),
 ) where {P<:Point}
     return _intersect_vertices!(out, _vertices(c), p; tol=tol)
 end
 
-"""Copy `from` into `to`, growing `to` as needed."""
+"""
+    Base.copy!(to::PolygonBuffer, from::PolygonBuffer)
+
+Copy the vertices and interface index of `from` into `to`, growing `to` as
+needed, and return `to`.
+"""
 function Base.copy!(to::PolygonBuffer{P}, from::PolygonBuffer) where {P<:Point}
     to === from && return to
     _ensure_capacity!(to, from.nr_verts)
@@ -231,7 +307,12 @@ function Base.copy!(to::PolygonBuffer{P}, from::PolygonBuffer) where {P<:Point}
     return to
 end
 
-"""Copy the vertices of a cell into `to`, growing it as needed."""
+"""
+    Base.copy!(to::PolygonBuffer, from)
+
+Copy the vertices of the polygon cell `from` into `to`, growing `to` as needed
+and clearing its interface index, and return `to`.
+"""
 function Base.copy!(to::PolygonBuffer{P},
     from::Union{Ngon, AbstractVector{<:Point}, NTuple{N,<:Point} where N},
 ) where {P<:Point}
@@ -247,11 +328,13 @@ function Base.copy!(to::PolygonBuffer{P},
 end
 
 """
-    intersect!(out, subject, clipper; tol, scratch)
+    intersect!(out::PolygonBuffer, subject, clipper; tol, scratch)
 
-Clip `subject` against the boundary edges of `clipper` and store the result in
-`out`. `clipper` must be a convex polygon given in counter-clockwise order;
-zero-length clip edges are ignored. Reusing `scratch` avoids allocations.
+Clip `subject` against the boundary edges of the convex, counter-clockwise
+`clipper`, store the result in `out`, and return `out`. `tol` is the
+dimensionless cut-edge tolerance and `scratch::PolygonBuffer` is reusable
+intermediate storage (no allocation when warmed); zero-length clip edges are
+ignored.
 """
 function Base.intersect!(out::PolygonBuffer, subject::Cell, clipper::Cell;
     tol::Real=_coord_tol(_point_type(subject)),
@@ -292,20 +375,31 @@ end
 
 """
     smeasure(cell_or_buffer)
+    smeasure(region, cell; workspace)
+    smeasure(Φ, cell; nref=8, maxdepth=4, workspace)
 
-Signed area of a polygon cell or buffer.
+Signed area of a polygon cell or buffer (positive for counter-clockwise
+vertices), or the area of the part of the convex, counter-clockwise `cell`
+where `region` is liquid; `region` is a `PlanarHS` or `Parabola`. In the
+level-set form `Φ(x, y) ≤ 0` is inside for real-valued `Φ` and `Φ(x, y) == true`
+is inside for a Boolean predicate, with `nref` edge subdivisions, recursive
+`maxdepth` triangle subdivision, and optional reusable `workspace::Workspace`.
+Areas carry the squared coordinate units.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+hs = PlanarHS(SVector(1.0, 0.0), 0.4u"m")
+smeasure(cell)        # 1.0 m²
+smeasure(hs, cell)    # 0.4 m²
+```
 """
 function smeasure(c::Cell)
     verts = _vertices(c)
     return _smeasure_vertices(verts, length(verts), _zero_area(_point_type(c)))
 end
 
-"""
-    smeasure(halfspace, cell; workspace)
-
-Area of the portion of `cell` inside `halfspace`. Supply a reusable
-`Workspace` to avoid allocations in a loop.
-"""
 @inline function _smeasure_planar(p::PlanarHS{2}, c::Cell, workspace::Workspace)
     out = workspace.clip
     intersect!(out, c, p)
@@ -323,9 +417,20 @@ end
 """
     shift(cell, normal, area; workspace)
 
-Find the half-space shift whose clipped signed area is `area`. `area` must lie
-between zero and the polygon's signed area. The default is safe for cells
-of any size; pass a reusable `Workspace` in repeated calls.
+Find the half-space shift `s` (in length units) such that the convex,
+counter-clockwise `cell` clipped to `normal ⋅ x ≤ s` has signed area `area`
+(area units), with `0 ≤ area ≤ smeasure(cell)` up to round-off. `workspace`
+is reusable scratch storage and makes repeated calls allocation-free; a
+`DomainError` is thrown when `area` lies outside the cell's area range.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+n = SVector(1.0, 0.0)
+s = shift(cell, n, 0.25u"m^2")   # 0.25 m
+hs = PlanarHS(n, s)
+```
 """
 function shift(c::Cell, 𝛈::AbstractVector, αvol::Quantity;
     workspace::Workspace=Workspace(c),
@@ -409,23 +514,3 @@ function shift_extrema(c::Cell, 𝛈::AbstractVector)
     return shift_min, shift_max
 end
 
-"""
-    sorted_unique_approx(polygon; tol)
-
-Remove adjacent approximately-equal vertices, returning `nothing` if fewer
-than three remain.
-"""
-function sorted_unique_approx(c::Ngon; tol::Real=_coord_tol(eltype(c.vertices)))
-    vs = vertices(c)
-    remove = Int[]
-    for (index, v1) in enumerate(vs)
-        v2 = vs[index == length(vs) ? 1 : index + 1]
-        if ustrip(abs(v1.coords.x - v2.coords.x)) < tol &&
-           ustrip(abs(v1.coords.y - v2.coords.y)) < tol
-            push!(remove, index)
-        end
-    end
-    isempty(remove) && return c
-    length(vs) - length(remove) < 3 && return nothing
-    return Ngon(vs[setdiff(eachindex(vs), remove)]...)
-end

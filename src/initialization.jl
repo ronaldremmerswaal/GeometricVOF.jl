@@ -65,19 +65,19 @@ function _hf_root(::Val{true}, Φl, oneη::T, ::Type{T}) where {T<:AbstractFloat
 end
 
 """
-    M = smeasure(Φ::Function, c; nref::Int=8, maxdepth::Int=4, workspace::Workspace)
+    smeasure(Φ, cell; nref=8, maxdepth=4, workspace)
 
-Compute the measure M occupied by the reference phase. I.e. compute the measure of the set
-    𝕊 = {𝐱 ∈ c | Φ(𝐱) ≤ 0},
-or
-    𝕊 = {𝐱 ∈ c | Φ(𝐱)}
-if Φ is boolean.
-The cell edges are subdivided `nref` times to detect crossings. Between crossings the
-interface is integrated as a height function over the chord using a 16-point
-Gauss–Legendre rule. Results are accurate to roundoff when the radius of curvature is at
-least about the cell size. Under-resolved interfaces are handled by recursive subdivision
-of the cell into triangles up to `maxdepth` levels. Features that do not cross any refined
-edge node (for example a bubble strictly inside a single cell) are not detected.
+Return the area (squared coordinate units) of the reference phase inside the
+convex, counter-clockwise `cell`: `{x ∈ cell | Φ(x, y) ≤ 0}` for real-valued
+`Φ` (with length units) and `{x ∈ cell | Φ(x, y) == true}` for a Boolean
+predicate. `nref` is the number of edge subdivisions used to detect crossings,
+`maxdepth` bounds recursive triangle subdivision for under-resolved
+interfaces, and `workspace::Workspace` is reusable scratch storage. Between
+crossings the interface is integrated as a height function over the chord using
+a 16-point Gauss–Legendre rule, accurate to round-off when the radius of
+curvature is at least about the cell size. Features that do not cross any
+refined edge node (for example a bubble strictly inside a single cell) are not
+detected.
 """
 function smeasure(Φ::F, c::Cell;
     nref::Int=8,
