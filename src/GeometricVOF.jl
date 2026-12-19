@@ -4,7 +4,6 @@ using FastGaussQuadrature: gausslegendre
 using LinearAlgebra
 using Meshes
 import Meshes: normal, nvertices
-using Roots
 using Optim
 using Unitful
 using StaticArrays

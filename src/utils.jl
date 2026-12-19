@@ -1,26 +1,35 @@
-"""
-    symmetric_difference(Φ, p, c)
+struct _NegatedLevelSet{F}
+    f::F
+end
 
-Computes the area of the symmetric difference between the halfspace defined by Φ and p
-within c. I.e. the following symmetric difference is computed
+@inline function (neg::_NegatedLevelSet)(x, y)
+    value = neg.f(x, y)
+    return value isa Bool ? !value : -value
+end
+
+"""
+    symmetric_difference(Φ, p, c; nref, workspace)
+
+Computes the area of the symmetric difference between the level set Φ and the halfspace
+defined by `p` within `c`. I.e. the following symmetric difference is computed
     {𝐱 ∈ c | Φ(𝐱) ≤ 0} Δ {𝐱 ∈ c | p.𝛈 ⋅ 𝐱 - p.shift ≤ 0}
 """
-function symmetric_difference(Φ::F, p::PlanarHS{2}, c::Ngon) where {F}
-    c_p = c ∩ p
-    c_not_p = c ∩ complement(p)
+function symmetric_difference(Φ::F, p::PlanarHS{2}, c::Cell;
+    nref::Int=8,
+    workspace::Workspace=Workspace(c),
+) where {F}
+    clip = workspace.clip
+    M = _zero_area(_point_type(c))
 
-    function not_Φ(x, y)
-        value = Φ(x, y)
-        return value isa Bool ? !value : -value
+    intersect!(clip, c, complement(p))
+    if clip.nr_verts ≥ 3
+        M += abs(smeasure(Φ, vertices(clip); nref=nref, workspace=workspace))
     end
 
-    M = zero(smeasure(c))
-    if !isnothing(c_not_p)
-        M += abs(smeasure(Φ, c_not_p))
-    end
-
-    if !isnothing(c_p)
-        M += abs(smeasure(not_Φ, c_p))
+    intersect!(clip, c, p)
+    if clip.nr_verts ≥ 3
+        M += abs(smeasure(_NegatedLevelSet(Φ), vertices(clip);
+            nref=nref, workspace=workspace))
     end
 
     return M

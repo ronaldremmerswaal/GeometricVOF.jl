@@ -36,6 +36,8 @@ const SHIFT_WORKSPACE = Workspace(QUAD)
 const SHIFT_NORMAL = SVector(cos(0.61), sin(0.61))
 const SHIFT_AREA = 0.37u"m^2"
 const CURVED_LEVELSET = (x, y) -> y - (0.35u"m" + 0.15 * (x / u"m")^2 * u"m")
+const BOOL_LEVELSET = (x, y) -> y ≤ (0.35u"m" + 0.15 * (x / u"m")^2 * u"m")
+const LEVELSET_WORKSPACE = Workspace(QUAD)
 const RECONSTRUCTION = reconstruction_fixture()
 const PARABOLA_ORIGIN = Point(0u"m", 0u"m")
 const PARABOLA = Parabola(SVector(0.0, 1.0), 0.4u"m", -0.4u"m^-1", PARABOLA_ORIGIN)
@@ -103,7 +105,8 @@ SUITE["clip"]["polygon_workspace"] = @benchmarkable intersect!(
     $CLIP_OUTPUT, $QUAD, $TRIANGLE; scratch=$CLIP_SCRATCH,
 )
 SUITE["area"]["halfspace"] = @benchmarkable smeasure($HALFSPACE, $QUAD; workspace=$QUAD_WORKSPACE)
-SUITE["area"]["levelset"] = @benchmarkable smeasure($CURVED_LEVELSET, $QUAD)
+SUITE["area"]["levelset"] = @benchmarkable smeasure($CURVED_LEVELSET, $QUAD; workspace=$LEVELSET_WORKSPACE)
+SUITE["area"]["levelset_bool"] = @benchmarkable smeasure($BOOL_LEVELSET, $QUAD; workspace=$LEVELSET_WORKSPACE)
 SUITE["area"]["parabola"] = @benchmarkable smeasure($PARABOLA, $QUAD; workspace=$PARABOLA_WORKSPACE)
 SUITE["moments"]["parabola"] = @benchmarkable moments($PARABOLA, $QUAD; workspace=$PARABOLA_WORKSPACE)
 SUITE["shift"]["workspace"] = @benchmarkable shift(

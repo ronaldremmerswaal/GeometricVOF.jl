@@ -84,6 +84,24 @@ function _brent_zero(f::F, a::T, b::T, fa::T, fb::T;
     return b
 end
 
+"""
+Plain bisection for a Boolean predicate `pred` on `[a, b]`, where `pred(a) == preda`
+and `pred(b) != preda`.
+"""
+function _bisect(pred::F, a::T, b::T, preda::Bool;
+                 maxiters::Int=100) where {F, T<:AbstractFloat}
+    for _ in 1:maxiters
+        mid = (a + b) / 2
+        (mid == a || mid == b) && return mid
+        if pred(mid) == preda
+            a = mid
+        else
+            b = mid
+        end
+    end
+    return (a + b) / 2
+end
+
 function parabola_roots(A::T, B::T, C::T) where T
 
     imag = zero(T)

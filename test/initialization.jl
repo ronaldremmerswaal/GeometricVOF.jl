@@ -160,13 +160,15 @@ end
         @test isapprox(M, exact, rtol=1e-12)
     end
 
-    @testset "growing workspaces and nref validation" begin
+    @testset "growing workspace and nref validation" begin
         θ = 2π .* (0:9) ./ 10
         ng = Ngon([(0.5 + 0.4cos(t), 0.5 + 0.4sin(t)) for t in θ]...)
         Φline(x, y) = y - 0.5u"m"
         exact = (10 / 4) * 0.4^2 * sin(2π / 10) * u"m^2"
-        @test isapprox(smeasure(Φline, ng;
-            workspaces=(PolygonBuffer(ng; capacity=1), PolygonBuffer(ng; capacity=1))),
+        workspace = Workspace(ng)
+        @test isapprox(smeasure(Φline, ng; workspace=workspace),
+            exact; rtol=1e-12)
+        @test isapprox(smeasure(Φline, ng; workspace=workspace),
             exact; rtol=1e-12)
         @test_throws ArgumentError smeasure(Φline, ng; nref=0)
     end

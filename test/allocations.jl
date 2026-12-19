@@ -48,6 +48,16 @@ function _alloc_symmetric_difference(p1, p2, cell, workspace)
     return @allocated symmetric_difference(p1, p2, cell; workspace=workspace)
 end
 
+function _alloc_smeasure_levelset(Φ, cell, workspace)
+    smeasure(Φ, cell; workspace=workspace)
+    return @allocated smeasure(Φ, cell; workspace=workspace)
+end
+
+function _alloc_symmetric_difference_levelset(Φ, p, cell, workspace)
+    symmetric_difference(Φ, p, cell; workspace=workspace)
+    return @allocated symmetric_difference(Φ, p, cell; workspace=workspace)
+end
+
 function _alloc_intersect_parabola!(out, cell, parabola)
     intersect!(out, cell, parabola)
     return @allocated intersect!(out, cell, parabola)
@@ -126,6 +136,42 @@ end
         @test _alloc_planarhs(angle, area, cell, workspace) == 0
         @test _alloc_shift(cell, normal, area, workspace) == 0
         @test _alloc_symmetric_difference(halfspace, halfspace2, cell, workspace) == 0
+    end
+
+    # Level-set initialization and level-set symmetric difference. The circle
+    # is centred on a vertex, with radius 0.6 of the area-equivalent cell size
+    # sqrt(2A), so the trusted height-function path is taken for all shapes.
+    quad_ws = Workspace(quad)
+    quad_center = first(vertices(quad))
+    quad_R2 = 0.6^2 * 2 * ustrip(smeasure(quad)) * u"m"^2
+    quad_cx, quad_cy = quad_center.coords.x, quad_center.coords.y
+    quad_real(x, y) = (x - quad_cx)^2 + (y - quad_cy)^2 - quad_R2
+    quad_bool(x, y) = (x - quad_cx)^2 + (y - quad_cy)^2 ≤ quad_R2
+    @test _alloc_smeasure_levelset(quad_real, quad, quad_ws) == 0
+    @test _alloc_smeasure_levelset(quad_bool, quad, quad_ws) == 0
+    @test _alloc_symmetric_difference_levelset(quad_real, halfspace, quad,
+        quad_ws) == 0
+    @test _alloc_symmetric_difference_levelset(quad_bool, halfspace, quad,
+        quad_ws) == 0
+
+    inferred_real = @inferred smeasure(quad_real, quad; workspace=quad_ws)
+    inferred_bool = @inferred smeasure(quad_bool, quad; workspace=quad_ws)
+    @test isa(inferred_real, typeof(smeasure(quad)))
+    @test isa(inferred_bool, typeof(smeasure(quad)))
+
+    for cell in (triangle, hexagon)
+        ws = Workspace(cell)
+        center = first(vertices(cell))
+        cx, cy = center.coords.x, center.coords.y
+        R2 = 0.6^2 * 2 * ustrip(smeasure(cell)) * u"m"^2
+        Φreal(x, y) = (x - cx)^2 + (y - cy)^2 - R2
+        Φbool(x, y) = (x - cx)^2 + (y - cy)^2 ≤ R2
+        @test _alloc_smeasure_levelset(Φreal, cell, ws) == 0
+        @test _alloc_smeasure_levelset(Φbool, cell, ws) == 0
+        @test _alloc_symmetric_difference_levelset(Φreal, halfspace, cell,
+            ws) == 0
+        @test _alloc_symmetric_difference_levelset(Φbool, halfspace, cell,
+            ws) == 0
     end
 
     buffer = PolygonBuffer(quad)
