@@ -9,15 +9,17 @@ Compute the measure M occupied by the reference phase. I.e. compute the measure 
 or
     𝕊 = {𝐱 ∈ c | Φ(𝐱)}
 if Φ is boolean.
-In rare cases an approximation error might occur, which can be approximated as (relative to
-the diameter H of the Ngon):
-    H κ / (8 * nref^2)
-where κ is a bound on the curvature of the interface and h = H / nref. Here, we assume
-κ < 1 / h.
+The cell edges are subdivided `nref` times to detect crossings. Between crossings the
+interface is integrated as a height function over the chord using a 16-point
+Gauss–Legendre rule. Results are accurate to roundoff when the radius of curvature is at
+least about the cell size. Features that do not cross any refined edge node (for example a
+bubble inside a single cell) are not detected, and under-resolved arcs fall back to the
+chord.
 """
 function smeasure(Φ::F, c::Ngon;
     nref::Int=8,
-    workspaces=(StaticNgon(c, nref * 8), StaticNgon(c, nref * 8)),
+    workspaces=(StaticNgon(c, nref * length(c.vertices) + 2),
+                StaticNgon(c, nref * length(c.vertices) + 2)),
     gl_data=DEFAULT_GL_DATA,
 ) where {F}
     Φp(p::Point) = Φ(p.coords.x, p.coords.y)
@@ -49,21 +51,43 @@ function smeasure(Φ::F, c::Ngon;
 
     workspace, edge_is_hf = ngon_approx!(workspace, Φrf, ref_c, inside_verts, Method)
     M = smeasure(workspace)
+    Mmax = smeasure(c)
+    degenerate = abs(M) ≤ 64 * eps(typeof(ustrip(Mmax))) * abs(Mmax)
+    Mcorr = zero(M)
     for edx = 1 : workspace.nr_verts
         if edge_is_hf[edx]
             # We correct the measure M for each edge which is actually a height-function
             v1 = workspace.vertices[edx]
             v2 = workspace.vertices[mod1(edx + 1, workspace.nr_verts)]
 
-            M += hf_measure(Φrf, v1, v2, Method, gl_data)
+            Mcorr += hf_measure(Φrf, v1, v2, Method, gl_data)
         end
     end
 
-    return M
+    # A degenerate approximate polygon (all vertices collinear, e.g. an
+    # under-resolved arc entering and leaving through the same cell edge) has
+    # no well-defined orientation; a negative correction indicates a spurious
+    # height-function branch, so fall back to the chord there.
+    if degenerate && Mcorr < zero(Mcorr)
+        return zero(M)
+    end
+
+    return M + Mcorr
 end
 
 function ngon_approx!(Φc_approx::StaticNgon{N}, Φ::F, c::StaticNgon, inside_verts::AbstractVector{Bool}, Method) where {N, F}
     verts = c.vertices
+
+    needed = 0
+    for vdx = 1 : c.nr_verts
+        ndx = mod1(vdx + 1, c.nr_verts)
+        inside_verts[vdx] && (needed += 1)
+        if inside_verts[vdx] != inside_verts[ndx]
+            needed += 1
+        end
+    end
+    capacity(Φc_approx) ≥ needed || throw(ArgumentError(
+        "StaticNgon capacity $(capacity(Φc_approx)) is too small; polygon approximation needs at least $needed vertices"))
 
     vdx = findfirst(inside_verts)
 
@@ -99,8 +123,6 @@ function ngon_approx!(Φc_approx::StaticNgon{N}, Φ::F, c::StaticNgon, inside_ve
 end
 
 function hf_measure(Φ::F, v1::Point, v2::Point, Method, gl_data) where {F}
-    ηmax = 1    # Length-scale (relative to norm(v1 - v2)) used in find_zero
-
     𝛕 = v1 - v2
     h = norm(𝛕)
     if h < 10 * eps(typeof(ustrip(h))) * oneunit(h)
@@ -111,12 +133,28 @@ function hf_measure(Φ::F, v1::Point, v2::Point, Method, gl_data) where {F}
     # The levelset function in local coordinates on τ ∈ [0, 1]
     Φl(τ, η) = Φ(v2 + τ * 𝛕 + η * 𝛈)
 
-    # For each τ, the value of the height-function results from solving a rootfinding problem
-    hf(τ) = find_zero(η -> Φl(τ, η), (-ηmax, ηmax), Method())
+    # For each τ, the value of the height-function results from solving a rootfinding problem.
+    # If the arc is too curved for the chord to bracket a root, widen the search up to
+    # η = ±8 (relative to the chord length); if that still fails, fall back to the chord.
+    function hf(τ)
+        f(η) = Φl(τ, η)
+        for ηmax in (1, 2, 4, 8)
+            f_lo = f(-ηmax)
+            f_hi = f(ηmax)
+            if iszero(f_lo)
+                return -ηmax
+            elseif iszero(f_hi)
+                return ηmax
+            elseif signbit(f_lo) != signbit(f_hi)
+                return find_zero(f, (-ηmax, ηmax), Method())
+            end
+        end
+        return zero(h / h)
+    end
 
     τ_gl, weight_gl = gl_data
 
-    ans = 0
+    ans = zero(h / h)
     for (τ, weight) ∈ zip(τ_gl, weight_gl)
         ans += hf((τ + 1)/2) * weight
     end
@@ -125,9 +163,13 @@ function hf_measure(Φ::F, v1::Point, v2::Point, Method, gl_data) where {F}
 end
 
 function refine_edges!(ref_c::StaticNgon, c::Ngon; nref::Int=2)
-    @assert nref ≥ 1 "Refinement nref (given by $nref) must be a positive integer"
+    nref ≥ 1 || throw(ArgumentError(
+        "Refinement nref (given by $nref) must be a positive integer"))
 
     vs = vertices(c)
+    needed = nref * length(vs)
+    capacity(ref_c) ≥ needed || throw(ArgumentError(
+        "StaticNgon capacity $(capacity(ref_c)) is too small; edge refinement needs at least $needed vertices"))
 
     new_idx = 0
     for vdx ∈ eachindex(vs)
