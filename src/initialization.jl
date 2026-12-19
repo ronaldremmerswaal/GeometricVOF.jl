@@ -69,7 +69,7 @@ end
 
 Return the area (squared coordinate units) of the reference phase inside the
 convex, counter-clockwise `cell`: `{x ∈ cell | Φ(x, y) ≤ 0}` for real-valued
-`Φ` (with length units) and `{x ∈ cell | Φ(x, y) == true}` for a Boolean
+`Φ` (unitless or with any units) and `{x ∈ cell | Φ(x, y) == true}` for a Boolean
 predicate. `nref` is the number of edge subdivisions used to detect crossings,
 `maxdepth` bounds recursive triangle subdivision for under-resolved
 interfaces, and `workspace::Workspace` is reusable scratch storage. Between

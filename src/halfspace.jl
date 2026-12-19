@@ -78,8 +78,8 @@ Base.empty!(buffer::PolygonBuffer) =
 """
     Meshes.vertices(buffer::PolygonBuffer)
 
-Return a view of the filled vertex storage of `buffer`; the view aliases the
-buffer and is invalidated when the buffer grows.
+Return a view of the filled vertex storage of `buffer`. The view aliases the
+buffer: it goes stale when the buffer is written to again.
 """
 Meshes.vertices(buffer::PolygonBuffer) = view(buffer.vertices, 1:buffer.nr_verts)
 
@@ -283,6 +283,7 @@ Clip the convex, counter-clockwise `subject` (an `Ngon`, `PolygonBuffer`, point
 vector or point tuple) to `normal ⋅ x ≤ shift`, store the result in `out`, and
 return `out`. `tol` is the dimensionless vertex-coincidence tolerance along a
 cut edge; the intersection index records the cut edge for reconstructions.
+`out` must not alias `subject`.
 """
 function Base.intersect!(out::PolygonBuffer{P}, c::Cell, p::PlanarHS{2};
     tol::Real=_coord_tol(_point_type(c)),
@@ -334,7 +335,8 @@ Clip `subject` against the boundary edges of the convex, counter-clockwise
 `clipper`, store the result in `out`, and return `out`. `tol` is the
 dimensionless cut-edge tolerance and `scratch::PolygonBuffer` is reusable
 intermediate storage (no allocation when warmed); zero-length clip edges are
-ignored.
+ignored. `out` and `scratch` must be distinct buffers, and neither may be the
+`clipper`.
 """
 function Base.intersect!(out::PolygonBuffer, subject::Cell, clipper::Cell;
     tol::Real=_coord_tol(_point_type(subject)),

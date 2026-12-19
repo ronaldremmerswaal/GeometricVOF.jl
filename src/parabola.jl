@@ -443,9 +443,10 @@ end
     intersect(cell, parabola::Parabola)
 
 Return the part of a convex, counter-clockwise `cell` on the liquid side of
-`parabola` as a `ParabolicPolygonBuffer`; the buffer has fewer than three
-vertices when the intersection is empty. Use `intersect!` with a reusable
-buffer in hot loops.
+`parabola` as a `ParabolicPolygonBuffer`. Test for emptiness with
+`smeasure(buffer)`, not with the vertex count: for positive curvature the
+buffer stores the clipped complement. Use `intersect!` with a reusable buffer
+in hot loops.
 """
 function Base.intersect(c::Cell, p::Parabola)
     out = ParabolicPolygonBuffer(c)

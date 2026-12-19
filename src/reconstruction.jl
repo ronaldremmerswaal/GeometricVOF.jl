@@ -398,5 +398,8 @@ curve = prost(guess, fractions[5], mesh[5], fractions, view(mesh, 1:9);
 """
 function prost end
 
-prost(args...; kwargs...) =
-    throw(ArgumentError("prost needs Optim.jl: run `using Optim` first"))
+function prost(args...; kwargs...)
+    isnothing(Base.get_extension(@__MODULE__, :GeometricVOFOptimExt)) &&
+        throw(ArgumentError("prost needs Optim.jl: run `using Optim` first"))
+    throw(MethodError(prost, args))
+end

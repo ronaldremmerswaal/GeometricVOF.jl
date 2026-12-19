@@ -127,7 +127,7 @@ asking you to load Optim.jl.
 ## Level-set initialization
 
 `smeasure(Φ, cell)` computes the area of `{x ∈ cell | Φ(x, y) ≤ 0}` for a
-real-valued `Φ` with length units, or of `{x ∈ cell | Φ(x, y) == true}` for a
+real-valued `Φ` (unitless or with any units), or of `{x ∈ cell | Φ(x, y) == true}` for a
 Boolean predicate. `nref`, `maxdepth`, and a reusable `workspace` control the
 integration:
 
