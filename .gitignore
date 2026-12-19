@@ -1,2 +1,6 @@
 /Manifest.toml
+/docs/Manifest.toml
+/docs/build/
+/examples/Manifest.toml
+/examples/*.png
 .vscode

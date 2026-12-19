@@ -1,0 +1,10 @@
+[deps]
+CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
+GeometricVOF = "b6752683-bcbe-4b20-afc3-059231606e7c"
+Meshes = "eacbb407-ea5a-433e-ab97-5258b1ca43fa"
+Optim = "429524aa-4258-5aef-a3af-852621145aeb"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
+
+[sources]
+GeometricVOF = {path = ".."}
