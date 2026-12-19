@@ -88,19 +88,55 @@ function circle_square_area(x0, y0, R)
     return abs(total)
 end
 
+function refined_edge_nodes(p, nref)
+    vs = Meshes.vertices(p)
+    nodes = Tuple{Float64,Float64}[]
+    for i in eachindex(vs)
+        v1 = vs[i]
+        v2 = vs[mod1(i + 1, length(vs))]
+        x1, y1 = ustrip(v1.coords.x), ustrip(v1.coords.y)
+        dx, dy = ustrip(v2.coords.x) - x1, ustrip(v2.coords.y) - y1
+        for r in 0 : nref - 1
+            push!(nodes, (x1 + (r / nref) * dx, y1 + (r / nref) * dy))
+        end
+    end
+    return nodes
+end
+
 @testset "initialize robustness" begin
     q = Quadrangle((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
 
-    @testset "small circles stay in [0, 1]" begin
+    @testset "small circles match exact intersection area" begin
         rng = Random.Xoshiro(2)
         centres = [(-0.2 + 1.4rand(rng), -0.2 + 1.4rand(rng)) for _ in 1:200]
+        nodes = refined_edge_nodes(q, 8)
         for R in (0.3, 0.4, 0.5)
             for (x0, y0) ∈ centres
                 Φ(x, y) = (x - x0 * u"m")^2 + (y - y0 * u"m")^2 - (R * u"m")^2
                 M = smeasure(Φ, q)
                 @test 0u"m^2" - 1e-12u"m^2" ≤ M ≤ 1u"m^2" + 1e-12u"m^2"
+                inside = count(node -> (node[1] - x0)^2 + (node[2] - y0)^2 ≤ R^2, nodes)
+                if 0 < inside < length(nodes)
+                    @test abs(ustrip(M) - circle_square_area(x0, y0, R)) ≤ 2e-3
+                end
             end
         end
+    end
+
+    @testset "under-resolved discs match exact intersection area" begin
+        for (x0, y0, R, expected) in ((0.6113, 0.2908, 0.3, 0.2818),
+                                      (0.5779, 0.5007, 0.5, 0.757))
+            Φ(x, y) = (x - x0 * u"m")^2 + (y - y0 * u"m")^2 - (R * u"m")^2
+            M = smeasure(Φ, q)
+            @test abs(ustrip(M) - circle_square_area(x0, y0, R)) ≤ 2e-3
+            @test abs(ustrip(M) - expected) ≤ 2e-3
+        end
+    end
+
+    @testset "oscillating level set uses default workspaces" begin
+        Φ(x, y) = cos(2π * 8 * (x + y) / 3u"m") - 0.6
+        M = smeasure(Φ, q)
+        @test 0u"m^2" ≤ M ≤ 1u"m^2"
     end
 
     @testset "large circles match exact intersection area" begin
