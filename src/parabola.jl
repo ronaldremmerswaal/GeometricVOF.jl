@@ -74,19 +74,29 @@ end
 
 @inline function _polygon_moments(vertices, nverts::Integer, fallback)
     nverts < 3 && return zero(fallback[1]), zero(fallback[2])
+    ref_x = vertices[1].coords.x
+    ref_y = vertices[1].coords.y
     previous = vertices[nverts]
-    area = zero(previous.coords.x * previous.coords.y)
-    moment_x = zero(previous.coords.x * previous.coords.x * previous.coords.y)
-    moment_y = zero(previous.coords.x * previous.coords.y * previous.coords.y)
+    px = previous.coords.x - ref_x
+    py = previous.coords.y - ref_y
+    area = zero(px * py)
+    moment_x = zero(px * px * py)
+    moment_y = zero(px * py * py)
     for index in 1:nverts
         current = vertices[index]
-        cross = previous.coords.x * current.coords.y - previous.coords.y * current.coords.x
+        cx = current.coords.x - ref_x
+        cy = current.coords.y - ref_y
+        cross = px * cy - py * cx
         area += cross
-        moment_x += cross * (previous.coords.x + current.coords.x)
-        moment_y += cross * (previous.coords.y + current.coords.y)
-        previous = current
+        moment_x += cross * (px + cx)
+        moment_y += cross * (py + cy)
+        px, py = cx, cy
     end
-    return area / 2, SVector(moment_x / 6, moment_y / 6)
+    raw_area = area / 2
+    moment_x_rel = moment_x / 6
+    moment_y_rel = moment_y / 6
+    return raw_area,
+        SVector(moment_x_rel + ref_x * raw_area, moment_y_rel + ref_y * raw_area)
 end
 
 function moments(c::StaticNgon)
@@ -234,18 +244,30 @@ function _clip_negative_parabola!(out::StaticParabolicNgon, verts, p::Parabola)
         all_inside &= value ≤ zero(value)
         value < zero(value) && isnothing(start) && (start = index)
     end
-    if all_inside
+    has_root = false
+    for index in 1:nverts
+        v1 = verts[index]
+        v2 = verts[mod1(index + 1, nverts)]
+        _, _, nroots = _edge_roots(p, v1, v2)
+        if nroots > 0
+            has_root = true
+            break
+        end
+    end
+    if all_inside && !has_root
         for vertex in verts
             _append_parabolic_vertex!(out, vertex, false)
         end
         out.nr_verts > 0 && (out.parabolic_faces[out.nr_verts] = false)
         return out
     end
-    isnothing(start) && return out
+    isnothing(start) && !has_root && return out
 
-    _append_parabolic_vertex!(out, verts[start], false)
+    started_inside = !isnothing(start)
+    first_index = started_inside ? start : 1
+    started_inside && _append_parabolic_vertex!(out, verts[first_index], false)
     for offset in 0:nverts-1
-        index = mod1(start + offset, nverts)
+        index = mod1(first_index + offset, nverts)
         next_index = mod1(index + 1, nverts)
         v1, v2 = verts[index], verts[next_index]
         inside = distance(p, v1) < zero(distance(p, v1))
@@ -261,6 +283,9 @@ function _clip_negative_parabola!(out::StaticParabolicNgon, verts, p::Parabola)
             inside = right_inside
         end
         inside && _append_parabolic_vertex!(out, v2, false)
+    end
+    if !started_inside && out.nr_verts > 0
+        out.parabolic_faces[out.nr_verts] = true
     end
     return out
 end
@@ -326,8 +351,17 @@ function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
     origin::Point, target_area::Quantity; workspace::Union{Nothing,StaticParabolicNgon}=nothing,
     iterations::Integer=56)
     total_area = smeasure(c)
-    zero(total_area) ≤ target_area ≤ total_area || throw(DomainError(target_area,
-        "area must lie between zero and the polygon's signed area"))
+    lo = zero(total_area)
+    tolerance = 8 * eps(ustrip(total_area)) * unit(total_area)
+    if target_area < lo
+        lo - target_area ≤ tolerance || throw(DomainError(target_area,
+            "area must lie between zero and the polygon's signed area"))
+        target_area = lo
+    elseif target_area > total_area
+        target_area - total_area ≤ tolerance || throw(DomainError(target_area,
+            "area must lie between zero and the polygon's signed area"))
+        target_area = total_area
+    end
     τmax = zero(c.vertices[1].coords.x - origin.coords.x)
     ηmin = 𝛈[1] * (c.vertices[1].coords.x - origin.coords.x) +
            𝛈[2] * (c.vertices[1].coords.y - origin.coords.y)
