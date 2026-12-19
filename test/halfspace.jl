@@ -215,3 +215,130 @@
         end
     end
 end
+
+function _shift_case_measure(cell, normal, s, workspace)
+    return GeometricVOF._smeasure_planar(PlanarHS(normal, s), cell, workspace)
+end
+
+function _cell_diameter(cell)
+    vertices = collect(GeometricVOF._vertices(cell))
+    diameter = 0.0
+    for i in eachindex(vertices), j in eachindex(vertices)
+        dx = ustrip(vertices[i].coords.x - vertices[j].coords.x)
+        dy = ustrip(vertices[i].coords.y - vertices[j].coords.y)
+        diameter = max(diameter, hypot(dx, dy))
+    end
+    return diameter
+end
+
+function _shift_case_check(cell, normal, fraction, workspace)
+    area = smeasure(cell)
+    target = fraction * area
+    s = shift(cell, normal, target; workspace=workspace)
+    clipped = _shift_case_measure(cell, normal, s, workspace)
+    area_error = abs(ustrip(clipped - target))
+    projs = sort([normal[1] * v.coords.x + normal[2] * v.coords.y
+        for v in GeometricVOF._vertices(cell)])
+    tol = GeometricVOF._coord_tol(GeometricVOF._point_type(cell))
+    diameter = _cell_diameter(cell)
+    # A cut edge parameter within tol of a vertex snaps that intersection to
+    # the vertex. Check the final line and, conservatively, a probe line at a
+    # vertex projection or bracket midpoint when two projections are within
+    # 2*tol*diameter. Moving one cut endpoint by at most tol*diameter changes
+    # the clipped area by at most tol*diameter^2/2; the measured sweep stayed
+    # below 0.14*tol*diameter^2, so the tighter tol*diameter^2/4 bound is used.
+    snap_affected = any(
+        abs(ustrip(normal[1] * v.coords.x + normal[2] * v.coords.y - s)) ≤
+        tol * diameter for v in GeometricVOF._vertices(cell))
+    if !snap_affected
+        for j in 1:length(projs)-1
+            if ustrip(projs[j + 1] - projs[j]) ≤ 2 * tol * diameter
+                snap_affected = true
+                break
+            end
+        end
+    end
+    area_ok = if snap_affected
+        area_error ≤ tol * diameter^2 / 4
+    else
+        area_error ≤ 1e-13 * ustrip(area)
+    end
+    bracket_ok = false
+    offset_tol = 1e-13u"m"
+    if projs[1] - offset_tol ≤ s ≤ projs[end] + offset_tol
+        errors = [ustrip(_shift_case_measure(cell, normal, p, workspace) -
+            target) for p in projs]
+        error_tol = 1e-12 * ustrip(area)
+        for j in 1:length(projs)-1
+            if projs[j] - offset_tol ≤ s ≤ projs[j + 1] + offset_tol &&
+               errors[j] ≤ error_tol && errors[j + 1] ≥ -error_tol
+                bracket_ok = true
+                break
+            end
+        end
+    end
+    return s, area_ok, bracket_ok
+end
+
+@testset "shift root selection" begin
+    central = Triangle(Point(0.1875u"m", 0.5u"m"),
+        Point(0.25u"m", 0.5625u"m"),
+        Point(0.1875u"m", 0.5625u"m"))
+    normal = SVector(0.7071067811865478, 0.7071067811865472)
+    target = 0.5 * smeasure(central)
+    workspace = Workspace(central)
+    s = shift(central, normal, target; workspace=workspace)
+    projs = sort([normal[1] * v.coords.x + normal[2] * v.coords.y
+        for v in GeometricVOF._vertices(central)])
+    @test projs[2] ≤ s ≤ projs[3]
+    @test abs(ustrip(_shift_case_measure(central, normal, s, workspace) -
+        target)) ≤ 1e-13 * ustrip(smeasure(central))
+
+    tri_unit = Triangle(Point(0u"m", 0u"m"), Point(1u"m", 0u"m"),
+        Point(0.5u"m", (sqrt(3) / 2)u"m"))
+    tri_right = Triangle(Point(0u"m", 0u"m"), Point(1u"m", 0u"m"),
+        Point(0u"m", 1u"m"))
+    square = Quadrangle(Point(0u"m", 0u"m"), Point(1u"m", 0u"m"),
+        Point(1u"m", 1u"m"), Point(0u"m", 1u"m"))
+    hexagon = Ngon([Point((0.5 + 0.5cos(2π * k / 6))u"m",
+        (0.5 + 0.5sin(2π * k / 6))u"m") for k in 0:5]...)
+    thin = Quadrangle(Point(0u"m", 0u"m"), Point(1u"m", 0u"m"),
+        Point(1u"m", 0.1u"m"), Point(0u"m", 0.1u"m"))
+    shapes = (tri_unit, tri_right, square, hexagon, thin)
+    rng = Random.Xoshiro(20261219)
+    for cell in shapes
+        workspace = Workspace(cell)
+        for _ in 1:20000
+            θ = 2π * rand(rng)
+            normal = SVector(cos(θ), sin(θ))
+            fraction = 1e-12 + (1 - 2e-12) * rand(rng)
+            _, area_ok, bracket_ok =
+                _shift_case_check(cell, normal, fraction, workspace)
+            @test area_ok
+            @test bracket_ok
+        end
+        for k in 0:7,
+            offset in (0.0, 1e-16, -1e-16, 1e-12, -1e-12, 1e-8, -1e-8)
+            θ = k * π / 4 + offset
+            normal = SVector(cos(θ), sin(θ))
+            area = smeasure(cell)
+            vertex_fractions = Float64[]
+            for vertex in GeometricVOF._vertices(cell)
+                proj = normal[1] * vertex.coords.x +
+                       normal[2] * vertex.coords.y
+                fraction = ustrip(_shift_case_measure(cell, normal, proj,
+                    workspace) / area)
+                if 1e-12 < fraction < 1 - 1e-12
+                    push!(vertex_fractions, fraction)
+                end
+            end
+            for fraction in unique(vcat(vertex_fractions,
+                [0.5, 1e-10, 1 - 1e-10]))
+                _, area_ok, bracket_ok =
+                    _shift_case_check(cell, normal, fraction, workspace)
+                @test area_ok
+                @test bracket_ok
+            end
+        end
+    end
+end

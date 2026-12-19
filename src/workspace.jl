@@ -1,3 +1,8 @@
+mutable struct ParabolicShiftCache{Q}
+    shift::Q
+    valid::Bool
+end
+
 """
     Workspace(point_type)
     Workspace(cell)
@@ -19,7 +24,7 @@ hs = PlanarHS(SVector(1.0, 0.0), 0.4u"m")
 area = smeasure(hs, cell; workspace=ws)
 ```
 """
-struct Workspace{P<:Point, T<:AbstractFloat, PB, A}
+struct Workspace{P<:Point, T<:AbstractFloat, PB, A, Q}
     clip::PolygonBuffer{P}
     scratch::PolygonBuffer{P}
     offsets::Vector{T}
@@ -31,13 +36,15 @@ struct Workspace{P<:Point, T<:AbstractFloat, PB, A}
     approx::PolygonBuffer{P}
     inside::Vector{Bool}
     hf_edge::Vector{Bool}
+    parabolic_shift::ParabolicShiftCache{Q}
 end
 
 function Workspace(::Type{P}) where {P<:Point}
     T = typeof(ustrip(zero(_coord_type(P))))
     A = typeof(_zero_area(P))
     PB = typeof(ParabolicPolygonBuffer(P))
-    return Workspace{P, T, PB, A}(
+    Q = _coord_type(P)
+    return Workspace{P, T, PB, A, Q}(
         PolygonBuffer(P),
         PolygonBuffer(P),
         Vector{T}(undef, 0),
@@ -49,7 +56,24 @@ function Workspace(::Type{P}) where {P<:Point}
         PolygonBuffer(P),
         Bool[],
         Bool[],
+        ParabolicShiftCache(zero(Q), false),
     )
+end
+
+@inline function _reset_parabolic_shift_cache!(workspace::Workspace)
+    workspace.parabolic_shift.valid = false
+    return workspace
+end
+
+@inline function _cached_shift_guess(cache::ParabolicShiftCache)
+    return cache.valid ? cache.shift : nothing
+end
+
+@inline function _set_parabolic_shift_cache!(workspace::Workspace, shift)
+    cache = workspace.parabolic_shift
+    cache.shift = convert(typeof(cache.shift), shift)
+    cache.valid = true
+    return cache
 end
 
 Workspace(cell) = Workspace(_point_type(cell))

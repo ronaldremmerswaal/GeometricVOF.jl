@@ -407,3 +407,382 @@ end
     @test_throws DomainError GeometricVOF._parabolic_shift(cell, η, κ, origin,
         1.01 * total_area)
 end
+
+
+function _reference_parabolic_shift(c, 𝛈::SVector{2}, curvature, origin,
+    target_area; workspace=Workspace(c), iterations::Integer=56)
+    total_area = smeasure(c)
+    lo = zero(total_area)
+    tolerance = 8 * eps(ustrip(total_area)) * unit(total_area)
+    if target_area < lo
+        lo - target_area ≤ tolerance || throw(DomainError(target_area))
+        target_area = lo
+    elseif target_area > total_area
+        target_area - total_area ≤ tolerance || throw(DomainError(target_area))
+        target_area = total_area
+    end
+    verts = GeometricVOF._vertices(c)
+    τmax = zero(first(verts).coords.x - origin.coords.x)
+    ηmin = 𝛈[1] * (first(verts).coords.x - origin.coords.x) +
+           𝛈[2] * (first(verts).coords.y - origin.coords.y)
+    ηmax = ηmin
+    for vertex in verts
+        dx = vertex.coords.x - origin.coords.x
+        dy = vertex.coords.y - origin.coords.y
+        τ = -𝛈[2] * dx + 𝛈[1] * dy
+        η = 𝛈[1] * dx + 𝛈[2] * dy
+        abs(τ) > τmax && (τmax = abs(τ))
+        η < ηmin && (ηmin = η)
+        η > ηmax && (ηmax = η)
+    end
+    padding = abs(curvature) * τmax^2 / 2
+    lower, upper = ηmin - padding, ηmax + padding
+    target_area == zero(target_area) && return lower
+    target_area == total_area && return upper
+    out = workspace.parabolic
+    for _ in 1:iterations
+        middle = (lower + upper) / 2
+        p = Parabola(𝛈, middle, curvature, origin)
+        intersect!(out, c, p)
+        area = smeasure(out)
+        if area < target_area
+            lower = middle
+        else
+            upper = middle
+        end
+    end
+    return (lower + upper) / 2
+end
+
+@testset "parabolic shift derivative" begin
+    cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+    origin = Point(0.5, 0.5)
+    workspace = Workspace(cell)
+    out = workspace.parabolic
+    rng = Random.Xoshiro(13)
+    for _ in 1:100
+        θ = 2π * rand(rng)
+        κ = 8 * (2rand(rng) - 1) * u"m^-1"
+        fraction = 0.05 + 0.9rand(rng)
+        η = SVector(cos(θ), sin(θ))
+        target_area = fraction * smeasure(cell)
+        s = GeometricVOF._parabolic_shift(cell, η, κ, origin, target_area;
+            workspace=workspace)
+        intersect!(out, cell, Parabola(η, s, κ, origin))
+        derivative = GeometricVOF._parabolic_buffer_shift_derivative(out)
+        δ = 1e-6u"m"
+        finite_difference = (smeasure(Parabola(η, s + δ, κ, origin), cell;
+                workspace=workspace) -
+            smeasure(Parabola(η, s - δ, κ, origin), cell;
+                workspace=workspace)) / (2δ)
+        @test isapprox(derivative, finite_difference; rtol=1e-5,
+            atol=1e-8u"m")
+    end
+end
+
+@testset "parabolic shift agrees with bisection reference" begin
+    hex_vertices = [(0.5 + 0.5cos(2π * k / 6), 0.5 + 0.5sin(2π * k / 6))
+        for k in 0:5]
+    shapes = (
+        (Quadrangle((0, 0), (1, 0), (1, 1), (0, 1)), Point(0.5, 0.5)),
+        (Triangle((0, 0), (1, 0), (0, 1)), Point(0.4, 0.3)),
+        (Ngon(hex_vertices...), Point(0.5, 0.5)),
+        (Quadrangle((0, 0), (1, 0), (1, 0.1), (0, 0.1)), Point(0.5, 0.05)),
+    )
+    rng = Random.Xoshiro(17)
+    workspace = Workspace(shapes[1][1])
+    cases = Tuple{Any,SVector{2},Any,Any,Any}[]
+    for index in 1:2000
+        cell, origin = shapes[mod1(index, 4)]
+        h = sqrt(ustrip(smeasure(cell)))
+        θ = 2π * rand(rng)
+        κ = 8 / h * (2rand(rng) - 1) * u"m^-1"
+        if index % 50 == 0
+            fraction = index % 100 == 0 ? 1e-9 : 1 - 1e-9
+        else
+            fraction = 0.001 + 0.998rand(rng)
+        end
+        push!(cases, (cell, SVector(cos(θ), sin(θ)), κ, origin,
+            fraction * smeasure(cell)))
+    end
+    # Extreme fractions next to flat-area stretches of the bracket.
+    for fraction in (1e-9, 1 - 1e-9), (cell, origin) in shapes,
+        θ in (0.0, 0.3, 1.1, 2.2), κ_value in (-8.0, -2.0, 0.0, 2.0, 8.0)
+        h = sqrt(ustrip(smeasure(cell)))
+        push!(cases, (cell, SVector(cos(θ), sin(θ)),
+            κ_value / h * u"m^-1", origin, fraction * smeasure(cell)))
+    end
+    for (cell, η, κ, origin, target_area) in cases
+        s = GeometricVOF._parabolic_shift(cell, η, κ, origin, target_area;
+            workspace=workspace)
+        reference = _reference_parabolic_shift(cell, η, κ, origin, target_area;
+            workspace=workspace)
+        cell_size = sqrt(ustrip(smeasure(cell)))
+        @test abs(ustrip(s - reference)) ≤ 1e-12 * cell_size
+    end
+end
+
+struct _CountingVertices{P<:Point} <: AbstractVector{P}
+    verts::Vector{P}
+    entries::Base.RefValue{Int}
+end
+Base.size(c::_CountingVertices) = size(c.verts)
+Base.IndexStyle(::Type{<:_CountingVertices}) = IndexLinear()
+Base.getindex(c::_CountingVertices, i::Int) = c.verts[i]
+@inline GeometricVOF._vertices(c::_CountingVertices) =
+    (c.entries[] += 1; c.verts)
+
+@testset "parabolic buffer area matches moments bitwise" begin
+    cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+    rng = Random.Xoshiro(37)
+    workspace = Workspace(cell)
+    for _ in 1:1000
+        θ = 2π * rand(rng)
+        κ = 10 * (2rand(rng) - 1) * u"m^-1"
+        s = 1.5 * (2rand(rng) - 1) * u"m"
+        origin = Point(rand(rng), rand(rng))
+        p = Parabola(SVector(cos(θ), sin(θ)), s, κ, origin)
+        out = workspace.parabolic
+        intersect!(out, cell, p)
+        @test ustrip(smeasure(out)) === ustrip(moments(out)[1])
+    end
+end
+
+@testset "parabolic shift warm start at extreme fractions" begin
+    hex_vertices = [(0.5 + 0.5cos(2π * k / 6), 0.5 + 0.5sin(2π * k / 6))
+        for k in 0:5]
+    shapes = (
+        (Quadrangle((0, 0), (1, 0), (1, 1), (0, 1)), Point(0.5, 0.5)),
+        (Triangle((0, 0), (1, 0), (0, 1)), Point(0.4, 0.3)),
+        (Ngon(hex_vertices...), Point(0.5, 0.5)),
+        (Quadrangle((0, 0), (1, 0), (1, 0.1), (0, 0.1)), Point(0.5, 0.05)),
+    )
+    rng = Random.Xoshiro(29)
+    workspace = Workspace(shapes[1][1])
+    for index in 1:3000
+        cell, origin = shapes[mod1(index, 4)]
+        h = sqrt(ustrip(smeasure(cell)))
+        θ = 2π * rand(rng)
+        η = SVector(cos(θ), sin(θ))
+        κ = 8 / h * (2rand(rng) - 1) * u"m^-1"
+        magnitude = 1e-12 * 10.0^(3rand(rng))
+        fraction = isodd(index) ? magnitude : 1 - magnitude
+        target_area = fraction * smeasure(cell)
+        reference = _reference_parabolic_shift(cell, η, κ, origin,
+            target_area; workspace=workspace)
+        verts = GeometricVOF._vertices(cell)
+        τmax = zero(first(verts).coords.x - origin.coords.x)
+        ηmin = η[1] * (first(verts).coords.x - origin.coords.x) +
+               η[2] * (first(verts).coords.y - origin.coords.y)
+        ηmax = ηmin
+        for vertex in verts
+            dx = vertex.coords.x - origin.coords.x
+            dy = vertex.coords.y - origin.coords.y
+            τ = -η[2] * dx + η[1] * dy
+            value = η[1] * dx + η[2] * dy
+            abs(τ) > τmax && (τmax = abs(τ))
+            value < ηmin && (ηmin = value)
+            value > ηmax && (ηmax = value)
+        end
+        padding = abs(κ) * τmax^2 / 2
+        width = (ηmax + padding) - (ηmin - padding)
+        guess = reference + (2rand(rng) - 1) * 0.01 * width
+        counting = _CountingVertices(collect(verts), Ref(0))
+        s = GeometricVOF._parabolic_shift(counting, η, κ, origin, target_area;
+            workspace=workspace, guess=guess)
+        cell_size = sqrt(ustrip(smeasure(cell)))
+        @test abs(ustrip(s - reference)) ≤ 1e-12 * cell_size
+        @test counting.entries[] <
+            3 + 2 * GeometricVOF._PARABOLIC_SHIFT_MAXITERS
+    end
+end
+
+@testset "parabolic shift supports Float32 cells" begin
+    cell = Quadrangle(Point(0.0f0 * u"m", 0.0f0 * u"m"),
+        Point(1.0f0 * u"m", 0.0f0 * u"m"),
+        Point(1.0f0 * u"m", 1.0f0 * u"m"),
+        Point(0.0f0 * u"m", 1.0f0 * u"m"))
+    origin = Point(0.5f0 * u"m", 0.5f0 * u"m")
+    η = SVector(cos(0.3), sin(0.3))
+    κ = -2.0u"m^-1"
+    target_area = 0.3 * smeasure(cell)
+    s = GeometricVOF._parabolic_shift(cell, η, κ, origin, target_area)
+    @test isfinite(ustrip(s))
+    @test isapprox(smeasure(Parabola(η, s, κ, origin), cell), target_area;
+        rtol=1e-5)
+end
+
+@testset "warm shift cache resets per reconstruction" begin
+    mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+    cells = collect(mesh)
+    central = cells[5]
+    stencil_cells = view(mesh, 1:9)
+    stencil_areas = smeasure.(stencil_cells)
+    origin = Point(0.0, 0.0)
+    κ = -0.5u"m^-1"
+    initial = PlanarHS(SVector(1.0, 0.0), 0u"m")
+    function fractions_and_moment(θ, s)
+        curve = Parabola(SVector(cos(θ), sin(θ)), s * u"m", κ, origin)
+        fractions = [smeasure(curve, c) / smeasure(c) for c in cells]
+        return fractions, moments(curve, central)[2]
+    end
+    θ1, s1 = 5.925347446154999, 0.03635932010247322
+    θ2, s2 = 5.529231309384302, 0.11449245855506719
+    fractions1, moment1 = fractions_and_moment(θ1, s1)
+    fractions2, moment2 = fractions_and_moment(θ2, s2)
+
+    pmof_run(workspace, fractions, moment) =
+        pmof(initial, fractions[5], moment, κ, central;
+             origin=origin, workspace=workspace)
+    fresh = pmof_run(Workspace(central), fractions1, moment1)
+    used_workspace = Workspace(central)
+    pmof_run(used_workspace, fractions2, moment2)
+    reused = pmof_run(used_workspace, fractions1, moment1)
+    @test fresh.𝛈 === reused.𝛈
+    @test fresh.shift === reused.shift
+
+    plvira_run(workspace, fractions) =
+        plvira(initial, fractions[5], κ, central, fractions, stencil_cells;
+               areas=stencil_areas, origin=origin, workspace=workspace)
+    fresh = plvira_run(Workspace(central), fractions1)
+    used_workspace = Workspace(central)
+    plvira_run(used_workspace, fractions2)
+    reused = plvira_run(used_workspace, fractions1)
+    @test fresh.𝛈 === reused.𝛈
+    @test fresh.shift === reused.shift
+
+    curve1 = Parabola([0.0, 1.0], 0.1u"m", κ, origin)
+    curve2 = Parabola(SVector(cos(2.1), sin(2.1)), 0.07u"m", κ, origin)
+    prost_fractions1 = [smeasure(curve1, c) / smeasure(c) for c in cells]
+    prost_fractions2 = [smeasure(curve2, c) / smeasure(c) for c in cells]
+    prost_run(workspace, fractions) =
+        prost(initial, fractions[5], central, fractions, stencil_cells;
+              areas=stencil_areas, origin=origin, workspace=workspace,
+              maxiters=100)
+    fresh = prost_run(Workspace(central), prost_fractions1)
+    used_workspace = Workspace(central)
+    prost_run(used_workspace, prost_fractions2)
+    reused = prost_run(used_workspace, prost_fractions1)
+    @test fresh.𝛈 === reused.𝛈
+    @test fresh.shift === reused.shift
+    @test fresh.curvature === reused.curvature
+end
+
+@testset "warm start reduces pmof and plvira clips" begin
+    mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+    cells = collect(mesh)
+    central = cells[5]
+    stencil_cells = view(mesh, 1:9)
+    stencil_areas = smeasure.(stencil_cells)
+    origin = Point(0.0, 0.0)
+    κ = -0.5u"m^-1"
+    curve = Parabola(SVector(cos(5.925347446154999),
+        sin(5.925347446154999)), 0.03635932010247322u"m", κ, origin)
+    fractions = [smeasure(curve, c) / smeasure(c) for c in cells]
+    moment = moments(curve, central)[2]
+    initial = PlanarHS(SVector(1.0, 0.0), 0u"m")
+
+    counting = _CountingVertices(collect(GeometricVOF._vertices(central)),
+        Ref(0))
+    pmof(initial, fractions[5], moment, κ, counting;
+        origin=origin, workspace=Workspace(central))
+    @test counting.entries[] ≤ 120
+
+    counting = _CountingVertices(collect(GeometricVOF._vertices(central)),
+        Ref(0))
+    plvira(initial, fractions[5], κ, counting, fractions, stencil_cells;
+        areas=stencil_areas, origin=origin, workspace=Workspace(central))
+    @test counting.entries[] ≤ 125
+end
+
+@testset "prost falls back to curvature bounds" begin
+    mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+    cells = collect(mesh)
+    central = cells[5]
+    stencil_cells = view(mesh, 1:9)
+    stencil_areas = smeasure.(stencil_cells)
+    origin = Point(0.0, 0.0)
+    h = 1 / 3
+    truth = Parabola(SVector(0.0, 1.0), 0.0u"m", (2 / h) * u"m^-1",
+        origin)
+    fractions = [smeasure(truth, c) / smeasure(c) for c in cells]
+    initial = PlanarHS(SVector(0.0, 1.0), 0u"m")
+    bounds = (-0.5 / h * u"m^-1", 0.5 / h * u"m^-1")
+    result = prost(initial, fractions[5], central, fractions, stencil_cells;
+        areas=stencil_areas, origin=origin, workspace=Workspace(central),
+        curvature_bounds=bounds, maxiters=100)
+    @test bounds[1] ≤ result.curvature ≤ bounds[2]
+
+    reference_workspace = Workspace(central)
+    GeometricVOF._validate_fraction(fractions[5])
+    GeometricVOF._validate_stencil_lengths(fractions, stencil_cells,
+        stencil_areas)
+    GeometricVOF._gather_stencil!(reference_workspace, stencil_cells,
+        stencil_areas)
+    target_area = fractions[5] * smeasure(central)
+    scale = sqrt(abs(smeasure(central)))
+    θ0 = GeometricVOF.normal_to_angle(initial.𝛈)
+    reference_cache =
+        GeometricVOF._reset_parabolic_shift_cache!(reference_workspace).parabolic_shift
+    function reference_cost_and_gradient(x)
+        curve = GeometricVOF._parabola_with_area(x[1], x[2] / scale,
+            target_area, central, origin; workspace=reference_workspace,
+            guess=reference_cache.valid ? reference_cache.shift : nothing)
+        cost, derivative_angle, derivative_curvature =
+            GeometricVOF._parabolic_lvira_costfun(curve, fractions, central,
+                reference_workspace)
+        GeometricVOF._set_parabolic_shift_cache!(reference_workspace,
+            curve.shift)
+        return cost, derivative_angle, derivative_curvature / scale
+    end
+    objective(x) = first(reference_cost_and_gradient(x))
+    function gradient!(storage, x)
+        _, derivative_angle, derivative_curvature =
+            reference_cost_and_gradient(x)
+        storage[1] = derivative_angle
+        storage[2] = derivative_curvature
+        return storage
+    end
+    lower = [θ0 - π, ustrip(bounds[1] * scale)]
+    upper = [θ0 + π, ustrip(bounds[2] * scale)]
+    initial_point = [θ0, clamp(0.0, lower[2], upper[2])]
+    optimized = Optim.optimize(objective, gradient!, lower, upper,
+        initial_point,
+        Optim.Fminbox(Optim.LBFGS(linesearch=Optim.LineSearches.BackTracking())),
+        Optim.Options(iterations=100))
+    minimizer = Optim.minimizer(optimized)
+    reference = GeometricVOF._parabola_with_area(minimizer[1],
+        minimizer[2] / scale, target_area, central, origin;
+        workspace=reference_workspace,
+        guess=reference_cache.valid ? reference_cache.shift : nothing)
+    @test isapprox(result.𝛈, reference.𝛈; atol=1e-6)
+    @test abs(ustrip(result.shift - reference.shift)) ≤ 1e-6 / h
+    @test isapprox(result.curvature, reference.curvature; atol=1e-6u"m^-1")
+end
+
+
+# Stencils on which unconstrained L-BFGS stops without converging (the angle
+# runs off by several periods); prost must fall back to the bounded search.
+@testset "prost falls back when the unconstrained search does not converge" begin
+    mesh = CartesianGrid((3, 3), (-1.5 + 0.37, -1.5 + 0.37), (1.0, 1.0))
+    cells = collect(mesh)
+    central = cells[5]
+    cases = (
+        # stencil 870 (curved): exact parabola, θ = 6.244836274007341, κ·h = 3.834675963937367
+        (θ0=6.6987133482614745,
+            fractions=[0.11585307790315524, 0.0, 0.0, 0.9878031775373286, 0.19451681525072462, 0.0, 0.2038634116516529, 0.0, 0.0]),
+        # stencil 876 (curved): exact parabola, θ = 4.898648610782695, κ·h = 4.338975522481325
+        (θ0=4.795047923907218,
+            fractions=[0.0, 0.0, 0.0, 0.011713412733741047, 0.31365441290136287, 0.0, 0.42076748578776235, 0.9523112736806273, 0.0031786068209590512]),
+        # stencil 391 (wrap): exact parabola, θ = 4.857013648313166, κ·h = 1.0726998183697287
+        (θ0=7.252519789096091,
+            fractions=[0.0, 0.0, 0.0, 0.5021001594897299, 0.875139785039778, 0.26224751463251905, 1.0, 1.0, 0.8568641550282653]),
+    )
+    for (θ0, fractions) in cases
+        initial = PlanarHS(SVector(cos(θ0), sin(θ0)), 0u"m")
+        curve = prost(initial, fractions[5], central, fractions, cells)
+        reproduced = [smeasure(curve, cell) / smeasure(cell) for cell in cells]
+        @test isapprox(reproduced[5], fractions[5]; rtol=1e-12)
+        @test maximum(abs.(reproduced .- fractions)) ≤ 1e-7
+    end
+end

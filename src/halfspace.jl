@@ -493,8 +493,60 @@ function _shift(c::Cell, 𝛈::SVector{2}, αvol::Quantity, workspace::Workspace
             A = (0.5αerr2 - αerr1 + 0.5αerr0) / h^2
             B = (αerr2 - αerr0) / (2h)
             C = αerr1
-            x1, x2, _ = parabola_roots(A, B, C)
-            root = shift0 ≤ x1 + shift1 ≤ shift2 ? x1 : x2
+            x1, x2, imag = parabola_roots(A, B, C)
+            if imag == zero(imag)
+                candidate = shift1 + x1
+                if shift0 ≤ candidate ≤ shift2
+                    return candidate * shift_unit
+                end
+                candidate = shift1 + x2
+                if shift0 ≤ candidate ≤ shift2
+                    return candidate * shift_unit
+                end
+            end
+            lo = shift0 - shift1
+            hi = shift2 - shift1
+            bracket_scale = max(abs(shift0), abs(shift2), h)
+            root_tol = 64 * eps(one(h)) * bracket_scale
+            root = zero(h)
+            found = false
+            if imag == zero(imag)
+                if isfinite(x1) && lo - root_tol ≤ x1 ≤ hi + root_tol
+                    root = clamp(x1, lo, hi)
+                    found = true
+                elseif isfinite(x2) && lo - root_tol ≤ x2 ≤ hi + root_tol
+                    root = clamp(x2, lo, hi)
+                    found = true
+                end
+            end
+            if !found
+                # The quadratic is degenerate or its roots miss the bracket
+                # by roundoff; use the linear endpoint interpolation or
+                # safeguard with bisection when that denominator vanishes.
+                denominator = αerr2 - αerr0
+                linear_root = denominator == zero(denominator) ?
+                    oftype(h, NaN) : -h * (αerr2 + αerr0) / denominator
+                if isfinite(linear_root)
+                    root = clamp(linear_root, lo, hi)
+                else
+                    left_shift = shift0
+                    right_shift = shift2
+                    left_err = αerr_previous
+                    for _ in 1:60
+                        middle = (left_shift + right_shift) / 2
+                        middle_err = αerr(middle)
+                        if middle_err == zero_area
+                            return middle * shift_unit
+                        elseif sign(middle_err) == sign(left_err)
+                            left_shift = middle
+                            left_err = middle_err
+                        else
+                            right_shift = middle
+                        end
+                    end
+                    root = (left_shift + right_shift) / 2 - shift1
+                end
+            end
             return (shift1 + root) * shift_unit
         end
         αerr_previous = αerr_current

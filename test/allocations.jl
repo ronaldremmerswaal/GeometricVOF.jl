@@ -33,6 +33,14 @@ function _alloc_shift(cell, normal, area, workspace)
     return @allocated shift(cell, normal, area; workspace=workspace)
 end
 
+function _alloc_parabolic_shift(cell, normal, curvature, origin, area,
+    workspace; guess=nothing)
+    GeometricVOF._parabolic_shift(cell, normal, curvature, origin, area;
+        workspace=workspace, guess=guess)
+    return @allocated GeometricVOF._parabolic_shift(cell, normal, curvature,
+        origin, area; workspace=workspace, guess=guess)
+end
+
 function _alloc_smeasure_region(region, cell, workspace)
     smeasure(region, cell; workspace=workspace)
     return @allocated smeasure(region, cell; workspace=workspace)
@@ -173,6 +181,21 @@ end
         @test _alloc_symmetric_difference_levelset(Φbool, halfspace, cell,
             ws) == 0
     end
+
+    shift_cell = Quadrangle(Point(0u"m", 0u"m"), Point(1u"m", 0u"m"),
+        Point(1u"m", 1u"m"), Point(0u"m", 1u"m"))
+    shift_origin = Point(0.5u"m", 0.5u"m")
+    shift_curvature = -2.0u"m^-1"
+    shift_area = 0.37 * smeasure(shift_cell)
+    shift_workspace = Workspace(shift_cell)
+    @test _alloc_parabolic_shift(shift_cell, normal, shift_curvature,
+        shift_origin, shift_area, shift_workspace) == 0
+    shift_guess = 0.1u"m"
+    @test _alloc_parabolic_shift(shift_cell, normal, shift_curvature,
+        shift_origin, shift_area, shift_workspace; guess=shift_guess) == 0
+    @test (@inferred GeometricVOF._parabolic_shift(shift_cell, normal,
+        shift_curvature, shift_origin, shift_area; workspace=shift_workspace,
+        guess=shift_guess)) isa typeof(shift_guess)
 
     buffer = PolygonBuffer(quad)
     copy!(buffer, quad)

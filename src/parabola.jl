@@ -152,7 +152,7 @@ end
 
 
 
-@inline function _parabolic_area_correction(p::Parabola, v1::Point, v2::Point)
+@inline function _parabolic_face_geometry(p::Parabola, v1::Point, v2::Point)
     dx1 = v1.coords.x - p.origin.coords.x
     dy1 = v1.coords.y - p.origin.coords.y
     dx2 = v2.coords.x - p.origin.coords.x
@@ -160,16 +160,18 @@ end
     τ1 = -p.𝛈[2] * dx1 + p.𝛈[1] * dy1
     τ2 = -p.𝛈[2] * dx2 + p.𝛈[1] * dy2
     Δτ = τ2 - τ1
-    Δτ == zero(Δτ) && return zero(dx1 * dy1)
-
     η1 = p.𝛈[1] * dx1 + p.𝛈[2] * dy1 - p.shift
     η2 = p.𝛈[1] * dx2 + p.𝛈[2] * dy2 - p.shift
-    a = (η2 - η1) / Δτ
-    b = (η1 + η2) / 2 - a * (τ1 + τ2) / 2
-    i0 = τ2 - τ1
-    i1 = (τ2^2 - τ1^2) / 2
-    i2 = (τ2^3 - τ1^3) / 3
-    return -p.curvature * i2 / 2 - a * i1 - b * i0
+    d1 = η1 + p.curvature * τ1^2 / 2
+    d2 = η2 + p.curvature * τ2^2 / 2
+    Δarea = -Δτ * (d1 + d2) / 2 + p.curvature * Δτ^3 / 12
+    return Δτ, τ1, τ2, η1, η2, Δarea
+end
+
+@inline function _parabolic_area_correction(p::Parabola, v1::Point, v2::Point)
+    Δτ, _, _, η1, _, Δarea = _parabolic_face_geometry(p, v1, v2)
+    Δτ == zero(Δτ) && return zero(η1 * Δτ)
+    return Δarea
 end
 
 function _parabolic_correction(p::Parabola, v1::Point, v2::Point)
@@ -177,24 +179,19 @@ function _parabolic_correction(p::Parabola, v1::Point, v2::Point)
     dy1 = v1.coords.y - p.origin.coords.y
     dx2 = v2.coords.x - p.origin.coords.x
     dy2 = v2.coords.y - p.origin.coords.y
-    τ1 = -p.𝛈[2] * dx1 + p.𝛈[1] * dy1
-    τ2 = -p.𝛈[2] * dx2 + p.𝛈[1] * dy2
-    Δτ = τ2 - τ1
+    Δτ, τ1, τ2, η1, η2, Δarea = _parabolic_face_geometry(p, v1, v2)
     Δτ == zero(Δτ) && return zero(dx1 * dy1), SVector(
         zero(dx1 * dx1 * dy1), zero(dx1 * dy1 * dy1))
 
-    η1 = p.𝛈[1] * dx1 + p.𝛈[2] * dy1 - p.shift
-    η2 = p.𝛈[1] * dx2 + p.𝛈[2] * dy2 - p.shift
     a = (η2 - η1) / Δτ
     b = (η1 + η2) / 2 - a * (τ1 + τ2) / 2
-    i0 = τ2 - τ1
-    i1 = (τ2^2 - τ1^2) / 2
-    i2 = (τ2^3 - τ1^3) / 3
-    i3 = (τ2^4 - τ1^4) / 4
-    i4 = (τ2^5 - τ1^5) / 5
+    i0 = Δτ
+    i1 = Δτ * (τ1 + τ2) / 2
+    i2 = Δτ * (τ1^2 + τ1 * τ2 + τ2^2) / 3
+    i3 = Δτ * (τ1 + τ2) * (τ1^2 + τ2^2) / 4
+    i4 = Δτ * (τ1^4 + τ1^3 * τ2 + τ1^2 * τ2^2 + τ1 * τ2^3 + τ2^4) / 5
 
     # Integral of (parabola - chord) in local (τ, η) coordinates.
-    Δarea = -p.curvature * i2 / 2 - a * i1 - b * i0
     Δτmoment = -p.curvature * i3 / 2 - a * i2 - b * i1
     Δηmoment = p.curvature^2 * i4 / 8 -
         (a^2 * i2 + 2a * b * i1 + b^2 * i0) / 2
@@ -220,7 +217,7 @@ function moments(poly::ParabolicPolygonBuffer)
         (raw_area, raw_moment)
 end
 
-function _parabolic_buffer_area(poly::ParabolicPolygonBuffer)
+function _parabolic_buffer_raw_area(poly::ParabolicPolygonBuffer)
     nverts = poly.nr_verts
     if nverts < 3
         raw_area = zero(poly.original_moments[1])
@@ -250,6 +247,11 @@ function _parabolic_buffer_area(poly::ParabolicPolygonBuffer)
                 poly.vertices[mod1(index + 1, nverts)])
         end
     end
+    return raw_area
+end
+
+function _parabolic_buffer_area(poly::ParabolicPolygonBuffer)
+    raw_area = _parabolic_buffer_raw_area(poly)
     return poly.complement ? poly.original_moments[1] - raw_area : raw_area
 end
 
@@ -479,9 +481,37 @@ function moments(p::Union{PlanarHS{2},Parabola}, c::Cell;
     return moments(out)
 end
 
+function _parabolic_buffer_shift_derivative(poly::ParabolicPolygonBuffer)
+    p = poly.curve
+    nverts = poly.nr_verts
+    extent = zero(p.shift)
+    nverts < 2 && return extent
+    @inbounds for index in 1:nverts
+        poly.parabolic_faces[index] || continue
+        v1 = poly.vertices[index]
+        v2 = poly.vertices[mod1(index + 1, nverts)]
+        dx1 = v1.coords.x - p.origin.coords.x
+        dy1 = v1.coords.y - p.origin.coords.y
+        dx2 = v2.coords.x - p.origin.coords.x
+        dy2 = v2.coords.y - p.origin.coords.y
+        τ1 = -p.𝛈[2] * dx1 + p.𝛈[1] * dy1
+        τ2 = -p.𝛈[2] * dx2 + p.𝛈[1] * dy2
+        extent += τ2 - τ1
+    end
+    return extent
+end
+
+const _PARABOLIC_SHIFT_MAXITERS = 60
+
 function _parabolic_shift(c::Cell, 𝛈::SVector{2}, curvature::Quantity,
     origin::Point, target_area::Quantity; workspace::Workspace=Workspace(c),
-    iterations::Integer=56)
+    guess=nothing)
+    return _parabolic_shift(c, 𝛈, curvature, origin, target_area, guess,
+        workspace)
+end
+
+function _parabolic_shift(c::Cell, 𝛈::SVector{2}, curvature::Quantity,
+    origin::Point, target_area::Quantity, guess, workspace::Workspace)
     total_area = smeasure(c)
     lo = zero(total_area)
     tolerance = 8 * eps(ustrip(total_area)) * unit(total_area)
@@ -511,25 +541,81 @@ function _parabolic_shift(c::Cell, 𝛈::SVector{2}, curvature::Quantity,
     lower, upper = ηmin - padding, ηmax + padding
     target_area == zero(target_area) && return lower
     target_area == total_area && return upper
-    out = workspace.parabolic
-    p = Parabola(𝛈, lower, curvature, origin)
-    for _ in 1:iterations
-        middle = (lower + upper) / 2
-        p = Parabola(𝛈, middle, curvature, origin)
-        intersect!(out, c, p)
-        area = smeasure(out)
-        if area < target_area
-            lower = middle
+
+    fraction = ustrip(target_area / total_area)
+    # Near-empty or near-full targets can lie in a flat or noise-limited area
+    # band; bisection is robust there.
+    force_bisection = fraction < 1e-6 || fraction > 1 - 1e-6
+
+    width = upper - lower
+    bracket_scale = max(abs(ustrip(lower)), abs(ustrip(upper)),
+        ustrip(width))
+    width_tolerance = 8 * eps(bracket_scale) * unit(width)
+    shift_tolerance = 1e-13 * bracket_scale * unit(width)
+
+    if force_bisection
+        s = (lower + upper) / 2
+    else
+        s = lower + (target_area / total_area) * (upper - lower)
+        if guess !== nothing
+            g = convert(typeof(s), guess)
+            lower < g < upper && (s = g)
         else
-            upper = middle
+            # The planar shift solver promotes Float32 arithmetic, so those
+            # cells start from bracket interpolation instead.
+            T = typeof(ustrip(s))
+            if T !== Float32 && T !== Float16
+                offset = 𝛈[1] * origin.coords.x + 𝛈[2] * origin.coords.y
+                planar = convert(typeof(s),
+                    shift(c, 𝛈, target_area; workspace=workspace) - offset)
+                lower < planar < upper && (s = planar)
+            end
+        end
+    end
+
+    out = workspace.parabolic
+    for _ in 1:_PARABOLIC_SHIFT_MAXITERS
+        p = Parabola(𝛈, s, curvature, origin)
+        intersect!(out, c, p)
+        raw_area = _parabolic_buffer_raw_area(out)
+        residual = if force_bisection
+            area = out.complement ? out.original_moments[1] - raw_area : raw_area
+            area - target_area
+        elseif out.complement
+            (out.original_moments[1] - target_area) - raw_area
+        else
+            raw_area - target_area
+        end
+        derivative = _parabolic_buffer_shift_derivative(out)
+        if !force_bisection && abs(residual) ≤ tolerance &&
+           derivative > zero(derivative) &&
+           abs(residual) ≤ derivative * shift_tolerance
+            return s
+        elseif residual < zero(residual)
+            lower = s
+        else
+            upper = s
+        end
+        upper - lower ≤ width_tolerance && return (lower + upper) / 2
+        if force_bisection || abs(residual) ≤ tolerance ||
+           !(derivative > zero(derivative))
+            s = (lower + upper) / 2
+        else
+            candidate = s - residual / derivative
+            s = lower < candidate < upper ? candidate : (lower + upper) / 2
         end
     end
     return (lower + upper) / 2
 end
 
 function _parabola_with_area(θ::Real, curvature::Quantity, area::Quantity, c::Cell,
-    origin::Point; workspace::Workspace=Workspace(c))
+    origin::Point; workspace::Workspace=Workspace(c), guess=nothing)
+    return _parabola_with_area(θ, curvature, area, c, origin, guess, workspace)
+end
+
+@inline function _parabola_with_area(θ::Real, curvature::Quantity,
+    area::Quantity, c::Cell, origin::Point, guess, workspace::Workspace)
     𝛈 = angle_to_normal(θ)
-    shift = _parabolic_shift(c, 𝛈, curvature, origin, area; workspace=workspace)
+    shift = _parabolic_shift(c, 𝛈, curvature, origin, area, guess, workspace)
     return Parabola(𝛈, shift, curvature, origin)
 end
