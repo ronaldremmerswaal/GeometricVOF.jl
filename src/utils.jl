@@ -9,9 +9,12 @@ function symmetric_difference(Φ::F, p::PlanarHS{2}, c::Ngon) where {F}
     c_p = c ∩ p
     c_not_p = c ∩ complement(p)
 
-    not_Φ(x, y) = -Φ(x, y)  # TODO doesn't work for Bool
+    function not_Φ(x, y)
+        value = Φ(x, y)
+        return value isa Bool ? !value : -value
+    end
 
-    M = 0u"m^2"
+    M = zero(smeasure(c))
     if !isnothing(c_not_p)
         M += abs(smeasure(Φ, c_not_p))
     end
@@ -34,7 +37,7 @@ function symmetric_difference(p1::PlanarHS{2}, p2::PlanarHS{2}, c::Ngon)
     c_p1 = c ∩ p1
     c_not_p1 = c ∩ complement(p1)
 
-    M = 0u"m^2"
+    M = zero(smeasure(c))
     if !isnothing(c_not_p1)
         M += abs(smeasure(p2, c_not_p1))
     end

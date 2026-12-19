@@ -12,6 +12,13 @@ mutable struct StaticNgon{N, P}
     interface_index::Int
 end
 
+@inline _coord_type(::Type{P}) where {P<:Point} = Meshes.lentype(P)
+@inline _coord_eps(::Type{P}) where {P<:Point} =
+    eps(float(typeof(ustrip(zero(_coord_type(P))))))
+@inline _coord_tol(::Type{P}) where {P<:Point} = √(_coord_eps(P))
+@inline _zero_area(::Type{P}) where {P<:Point} =
+    zero(zero(_coord_type(P)) * zero(_coord_type(P)))
+
 StaticNgon(P, N::Integer=32) = StaticNgon{N, P}(MVector{N, P}(undef), 0, 0)
 StaticNgon(p::Ngon, N::Integer=max(8, 2length(p.vertices) + 2)) =
     StaticNgon(eltype(p.vertices), N)
@@ -96,28 +103,38 @@ function _require_capacity(out::StaticNgon, required::Integer)
     return nothing
 end
 
+@inline function _push_vertex!(out::StaticNgon, vertex::Point)
+    out.nr_verts < capacity(out) || throw(ArgumentError(
+        "StaticNgon capacity $(capacity(out)) is too small for this clipping operation"))
+    out.nr_verts += 1
+    out.vertices[out.nr_verts] = vertex
+    return out.nr_verts
+end
+
 function Base.intersect!(out::StaticNgon{N, P}, c::Ngon, p::PlanarHS{2};
-    tol::Real=√eps(typeof(c.vertices[1].coords.x.val)),
+    tol::Real=_coord_tol(eltype(c.vertices)),
 ) where {N, P<:Point}
     intersect!(out, c.vertices, p; tol=tol)
 end
 
 function Base.intersect!(out::StaticNgon{N, P}, input::StaticNgon{M, P}, p::PlanarHS{2};
-    tol::Real=√eps(),
+    tol::Real=_coord_tol(P),
 ) where {N, M, P<:Point}
     intersect!(out, view(input.vertices, 1:input.nr_verts), p; tol=tol)
 end
 
 function Base.intersect!(out::StaticNgon{N, P}, verts::AbstractVector{P}, p::PlanarHS{2};
-    tol::Real=√eps(),
+    tol::Real=_coord_tol(P),
 ) where {N, P<:Point}
     nr_old_verts = length(verts)
     nr_old_verts == 0 && return (out.nr_verts = 0; out.interface_index = 0; out)
-    _require_capacity(out, nr_old_verts + 1)
 
     out.nr_verts = 0
     out.interface_index = 0
     any_bisected = false
+    entry_index = 0
+    exit_index = 0
+    pending_entry = false
 
     next_dist = zero(distance(p, verts[1]))
     next_inside = false
@@ -135,25 +152,42 @@ function Base.intersect!(out::StaticNgon{N, P}, verts::AbstractVector{P}, p::Pla
         next_inside = next_dist ≤ zero(next_dist)
 
         if curr_inside
-            out.nr_verts += 1
-            out.vertices[out.nr_verts] = curr_vert
+            idx = _push_vertex!(out, curr_vert)
+            if pending_entry
+                entry_index = idx
+                pending_entry = false
+            end
         end
 
         if curr_inside != next_inside
             any_bisected = true
             coeff = abs(curr_dist / (next_dist - curr_dist))
-            if (curr_inside && coeff > tol) || (next_inside && coeff < 1 - tol)
-                out.nr_verts += 1
-                out.vertices[out.nr_verts] = curr_vert + coeff * (next_vert - curr_vert)
-            end
-            if out.interface_index == 0
-                out.interface_index = curr_inside ? out.nr_verts : out.nr_verts - 1
+            if curr_inside
+                if coeff > tol
+                    exit_index = _push_vertex!(out,
+                        curr_vert + coeff * (next_vert - curr_vert))
+                else
+                    # The exit point coincides with `curr_vert`, just written.
+                    exit_index = out.nr_verts
+                end
+            else
+                if coeff < 1 - tol
+                    entry_index = _push_vertex!(out,
+                        curr_vert + coeff * (next_vert - curr_vert))
+                elseif next_index == 1
+                    # The entry point coincides with the first vertex, which
+                    # is the first written output vertex.
+                    entry_index = 1
+                else
+                    pending_entry = true
+                end
             end
         end
     end
 
     if any_bisected && out.nr_verts > 0
-        out.interface_index = mod1(out.interface_index, out.nr_verts)
+        idx = exit_index != 0 ? exit_index : entry_index
+        out.interface_index = mod1(idx, out.nr_verts)
     end
     return out
 end
@@ -178,8 +212,15 @@ function copy!(to::StaticNgon{N, P}, from::Ngon) where {N, P<:Point}
     return to
 end
 
+"""
+    intersect!(out, subject, clipper; tol, workspace)
+
+Clip `subject` against the boundary edges of `clipper` and store the result in
+`out`. `clipper` must be a convex polygon given in counter-clockwise order;
+zero-length clip edges are ignored. Reusing `workspace` avoids allocations.
+"""
 function Base.intersect!(out::StaticNgon{N, P}, c1::Ngon, c2::Ngon;
-    tol::Real=√eps(typeof(c1.vertices[1].coords.x.val)),
+    tol::Real=_coord_tol(eltype(c1.vertices)),
     workspace::StaticNgon=StaticNgon(c1),
 ) where {N, P<:Point}
     static_c1 = StaticNgon(c1)
@@ -188,12 +229,13 @@ function Base.intersect!(out::StaticNgon{N, P}, c1::Ngon, c2::Ngon;
 end
 
 function Base.intersect!(out::StaticNgon{N1, P}, c1::StaticNgon{N2, P}, c2::Ngon;
-    tol::Real=√eps(typeof(c1.vertices[1].coords.x.val)),
+    tol::Real=_coord_tol(P),
     workspace::StaticNgon=StaticNgon(c2),
 ) where {N1, N2, P<:Point}
     copy!(workspace, c1)
     for (index, curr_vert) in enumerate(c2.vertices)
         next_vert = c2.vertices[mod1(index + 1, length(c2.vertices))]
+        curr_vert == next_vert && continue
         intersect!(out, workspace, PlanarHS(curr_vert, next_vert); tol=tol)
         index < length(c2.vertices) && copy!(workspace, out)
     end
@@ -202,13 +244,19 @@ end
 
 """Signed area of a fixed-capacity polygon."""
 function smeasure(poly::StaticNgon{N, P}) where {N, P<:Point}
-    poly.nr_verts == 0 && return 0u"m^2"
-    poly.nr_verts < 3 && return zero(poly.vertices[1].coords.x * poly.vertices[1].coords.y)
-    area = zero(poly.vertices[1].coords.x * poly.vertices[1].coords.y)
+    zero_area = _zero_area(P)
+    poly.nr_verts < 3 && return zero_area
+    x0 = poly.vertices[1].coords.x
+    y0 = poly.vertices[1].coords.y
+    area = zero(x0 * y0)
     previous = poly.vertices[poly.nr_verts]
+    px = previous.coords.x - x0
+    py = previous.coords.y - y0
     for current in view(poly.vertices, 1:poly.nr_verts)
-        area += previous.coords.x * current.coords.y - previous.coords.y * current.coords.x
-        previous = current
+        cx = current.coords.x - x0
+        cy = current.coords.y - y0
+        area += px * cy - py * cx
+        px, py = cx, cy
     end
     return area / 2
 end
@@ -229,7 +277,7 @@ function smeasure(p::PlanarHS{2}, c::StaticNgon;
     workspace::StaticNgon=StaticNgon(eltype(c.vertices), capacity(c) + 2),
 )
     intersect!(workspace, c, p)
-    return workspace.nr_verts < 3 ? smeasure(c) * 0 : smeasure(workspace)
+    return workspace.nr_verts < 3 ? zero(smeasure(c)) : smeasure(workspace)
 end
 
 """
@@ -263,8 +311,16 @@ function _shift(c, 𝛈::SVector{2}, αvol::Quantity, workspace::StaticNgon,
 
     c_measure = smeasure(c)
     zero_area = zero(c_measure)
-    zero_area ≤ αvol ≤ c_measure || throw(DomainError(αvol,
-        "area must lie between zero and the polygon's signed area"))
+    area_eps = 8 * eps(float(typeof(ustrip(c_measure)))) * abs(c_measure)
+    below = αvol < zero_area
+    above = αvol > c_measure
+    if below
+        αvol ≥ zero_area - area_eps || throw(DomainError(αvol,
+            "area must lie between zero and the polygon's signed area"))
+    elseif above
+        αvol ≤ c_measure + area_eps || throw(DomainError(αvol,
+            "area must lie between zero and the polygon's signed area"))
+    end
 
     verts = c isa Ngon ? c.vertices : view(c.vertices, 1:c.nr_verts)
     shift_unit = oneunit(𝛈[1] * verts[1].coords.x + 𝛈[2] * verts[1].coords.y)
@@ -274,8 +330,8 @@ function _shift(c, 𝛈::SVector{2}, αvol::Quantity, workspace::StaticNgon,
     end
     sort!(view(shift_workspace, 1:nverts))
 
-    αvol == zero_area && return shift_workspace[1] * shift_unit
-    αvol == c_measure && return shift_workspace[nverts] * shift_unit
+    (below || αvol == zero_area) && return shift_workspace[1] * shift_unit
+    (above || αvol == c_measure) && return shift_workspace[nverts] * shift_unit
 
     αerr(shift_value) = smeasure(intersect!(workspace, c,
         PlanarHS{2}(𝛈, shift_value * shift_unit))) - αvol
@@ -327,7 +383,7 @@ end
 Remove adjacent approximately-equal vertices, returning `nothing` if fewer
 than three remain.
 """
-function sorted_unique_approx(c::Ngon; tol::Real=√eps(typeof(c.vertices[1].coords.x.val)))
+function sorted_unique_approx(c::Ngon; tol::Real=_coord_tol(eltype(c.vertices)))
     vs = vertices(c)
     remove = Int[]
     for (index, v1) in enumerate(vs)

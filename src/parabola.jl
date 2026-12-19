@@ -54,12 +54,12 @@ function StaticParabolicNgon(P, p::Parabola, original_moments, N::Integer=32)
 end
 
 function StaticParabolicNgon(c::Ngon, p::Parabola,
-    N::Integer=max(8, 2length(c.vertices) + 2))
+    N::Integer=max(8, 3length(c.vertices)))
     return StaticParabolicNgon(eltype(c.vertices), p, moments(c), N)
 end
 
 function StaticParabolicNgon(c::StaticNgon{N,P}, p::Parabola,
-    capacity::Integer=max(8, 2c.nr_verts + 2)) where {N,P}
+    capacity::Integer=max(8, 3c.nr_verts)) where {N,P}
     return StaticParabolicNgon(P, p, moments(c), capacity)
 end
 
@@ -74,26 +74,46 @@ end
 
 @inline function _polygon_moments(vertices, nverts::Integer, fallback)
     nverts < 3 && return zero(fallback[1]), zero(fallback[2])
+    ref_x = vertices[1].coords.x
+    ref_y = vertices[1].coords.y
     previous = vertices[nverts]
-    area = zero(previous.coords.x * previous.coords.y)
-    moment_x = zero(previous.coords.x * previous.coords.x * previous.coords.y)
-    moment_y = zero(previous.coords.x * previous.coords.y * previous.coords.y)
+    px = previous.coords.x - ref_x
+    py = previous.coords.y - ref_y
+    area = zero(px * py)
+    moment_x = zero(px * px * py)
+    moment_y = zero(px * py * py)
     for index in 1:nverts
         current = vertices[index]
-        cross = previous.coords.x * current.coords.y - previous.coords.y * current.coords.x
+        cx = current.coords.x - ref_x
+        cy = current.coords.y - ref_y
+        cross = px * cy - py * cx
         area += cross
-        moment_x += cross * (previous.coords.x + current.coords.x)
-        moment_y += cross * (previous.coords.y + current.coords.y)
-        previous = current
+        moment_x += cross * (px + cx)
+        moment_y += cross * (py + cy)
+        px, py = cx, cy
     end
-    return area / 2, SVector(moment_x / 6, moment_y / 6)
+    raw_area = area / 2
+    moment_x_rel = moment_x / 6
+    moment_y_rel = moment_y / 6
+    return raw_area,
+        SVector(moment_x_rel + ref_x * raw_area, moment_y_rel + ref_y * raw_area)
 end
 
-function moments(c::StaticNgon)
-    fallback = c.nr_verts == 0 ? (0u"m^2", SVector(0u"m^3", 0u"m^3")) :
-        (zero(c.vertices[1].coords.x * c.vertices[1].coords.y),
-         SVector(zero(c.vertices[1].coords.x^2 * c.vertices[1].coords.y),
-             zero(c.vertices[1].coords.x * c.vertices[1].coords.y^2)))
+@inline function _zero_moments(::Type{P}) where {P<:Point}
+    x = zero(_coord_type(P))
+    area = zero(x * x)
+    moment = zero(x * x * x)
+    return area, SVector(moment, moment)
+end
+
+function moments(c::StaticNgon{N,P}) where {N,P}
+    if c.nr_verts == 0
+        fallback = _zero_moments(P)
+    else
+        x = c.vertices[1].coords.x
+        y = c.vertices[1].coords.y
+        fallback = (zero(x * y), SVector(zero(x^2 * y), zero(x * y^2)))
+    end
     return _polygon_moments(c.vertices, c.nr_verts, fallback)
 end
 
@@ -222,45 +242,95 @@ end
 
 @inline _edge_point(v1::Point, v2::Point, s::Real) = v1 + s * (v2 - v1)
 
+@inline function _edge_subinterval_inside(p::Parabola, v1::Point, v2::Point, s::Real)
+    d = distance(p, v1)
+    return distance(p, _edge_point(v1, v2, s)) ≤ zero(d)
+end
+
 function _clip_negative_parabola!(out::StaticParabolicNgon, verts, p::Parabola)
     nverts = length(verts)
-    _require_capacity(out, 2nverts + 2)
+    _require_capacity(out, 3nverts)
     out.nr_verts = 0
     nverts == 0 && return out
     all_inside = true
-    start = nothing
-    for index in eachindex(verts)
+    for index in 1:nverts
         value = distance(p, verts[index])
         all_inside &= value ≤ zero(value)
-        value < zero(value) && isnothing(start) && (start = index)
     end
-    if all_inside
+    has_root = false
+    for index in 1:nverts
+        v1 = verts[index]
+        v2 = verts[mod1(index + 1, nverts)]
+        _, _, nroots = _edge_roots(p, v1, v2)
+        if nroots > 0
+            has_root = true
+            break
+        end
+    end
+    if all_inside && !has_root
         for vertex in verts
             _append_parabolic_vertex!(out, vertex, false)
         end
         out.nr_verts > 0 && (out.parabolic_faces[out.nr_verts] = false)
         return out
     end
-    isnothing(start) && return out
 
-    _append_parabolic_vertex!(out, verts[start], false)
+    # The state of a vertex is the state of the first sub-interval of its
+    # outgoing edge, determined from that sub-interval's midpoint.  This keeps
+    # vertices lying on (or within the root-exclusion window of) the curve
+    # from being misclassified as outside.
+    first_index = 1
+    for index in 1:nverts
+        v1 = verts[index]
+        v2 = verts[mod1(index + 1, nverts)]
+        root1, _, nroots = _edge_roots(p, v1, v2)
+        inside = _edge_subinterval_inside(p, v1, v2,
+            (nroots > 0 ? root1 : 1.0) / 2)
+        if inside
+            first_index = index
+            break
+        end
+    end
+
+    previous_index = mod1(first_index - 1, nverts)
+    pv1, pv2 = verts[previous_index], verts[first_index]
+    proot1, proot2, pnroots = _edge_roots(p, pv1, pv2)
+    previous_s = pnroots == 0 ? 0.5 :
+        (pnroots == 1 ? (proot1 + 1.0) / 2 : (proot2 + 1.0) / 2)
+    previous_inside = _edge_subinterval_inside(p, pv1, pv2, previous_s)
+
+    first_is_entry = false
     for offset in 0:nverts-1
-        index = mod1(start + offset, nverts)
+        index = mod1(first_index + offset, nverts)
         next_index = mod1(index + 1, nverts)
         v1, v2 = verts[index], verts[next_index]
-        inside = distance(p, v1) < zero(distance(p, v1))
         root1, root2, nroots = _edge_roots(p, v1, v2)
+        inside = _edge_subinterval_inside(p, v1, v2,
+            (nroots > 0 ? root1 : 1.0) / 2)
+        if !previous_inside && inside
+            if out.nr_verts == 0
+                first_is_entry = true
+            end
+            _append_parabolic_vertex!(out, v1, true)
+        end
         for root_index in 1:nroots
             root = root_index == 1 ? root1 : root2
             next_root = root_index == nroots ? 1.0 : root2
-            right_inside = distance(p, _edge_point(v1, v2, (root + next_root) / 2)) ≤
-                zero(distance(p, v1))
+            right_inside = _edge_subinterval_inside(p, v1, v2,
+                (root + next_root) / 2)
             if inside != right_inside
+                if !inside && out.nr_verts == 0
+                    first_is_entry = true
+                end
                 _append_parabolic_vertex!(out, _edge_point(v1, v2, root), !inside)
             end
             inside = right_inside
         end
         inside && _append_parabolic_vertex!(out, v2, false)
+        previous_inside = inside
+    end
+    if out.nr_verts > 0 && first_is_entry
+        out.parabolic_faces[out.nr_verts] = true
     end
     return out
 end
@@ -326,8 +396,17 @@ function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
     origin::Point, target_area::Quantity; workspace::Union{Nothing,StaticParabolicNgon}=nothing,
     iterations::Integer=56)
     total_area = smeasure(c)
-    zero(total_area) ≤ target_area ≤ total_area || throw(DomainError(target_area,
-        "area must lie between zero and the polygon's signed area"))
+    lo = zero(total_area)
+    tolerance = 8 * eps(ustrip(total_area)) * unit(total_area)
+    if target_area < lo
+        lo - target_area ≤ tolerance || throw(DomainError(target_area,
+            "area must lie between zero and the polygon's signed area"))
+        target_area = lo
+    elseif target_area > total_area
+        target_area - total_area ≤ tolerance || throw(DomainError(target_area,
+            "area must lie between zero and the polygon's signed area"))
+        target_area = total_area
+    end
     τmax = zero(c.vertices[1].coords.x - origin.coords.x)
     ηmin = 𝛈[1] * (c.vertices[1].coords.x - origin.coords.x) +
            𝛈[2] * (c.vertices[1].coords.y - origin.coords.y)

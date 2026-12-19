@@ -82,3 +82,28 @@
     dr = donating_region(s, u, dt, α=α_ref)
     @test smeasure(dr) ≈ α_ref
 end
+
+@testset "donating_region degenerate" begin
+    U = u"m/s"
+    L = u"m"
+    T = L / U
+    dt = .1T
+
+    # interface_index is reset even when no volume correction is requested
+    s = Segment((0, 0), (0, 1))
+    velo = [U * [1.0, 0.0], U * [1.0, 0.0]]
+    buf = StaticNgon(eltype(s.vertices), 8)
+    buf.interface_index = 7
+    donating_region!(buf, s, velo, dt)
+    @test buf.interface_index == 0
+    @test buf.nr_verts == 4
+
+    # Collapsing swept edge: zero length, volume correction is skipped
+    velo_collapse = [U * [0.0, -5.0], U * [0.0, 5.0]]
+    dr = donating_region(s, velo_collapse, dt, α=0.01L^2)
+    @test dr isa Quadrangle
+    @test length(dr.vertices) == 4
+    @test all(v -> isfinite(ustrip(v.coords.x)) &&
+        isfinite(ustrip(v.coords.y)), dr.vertices)
+    @test isfinite(ustrip(smeasure(dr)))
+end

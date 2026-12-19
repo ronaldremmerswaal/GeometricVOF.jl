@@ -34,7 +34,7 @@ function brent_min(f_and_df::F, x0::Real; xatol::Real=√(eps(typeof(x0))), xrto
     end
 
     _brent_zero(x -> f_and_df(x)[2], x_prev, x, df_prev, df;
-                xatol=typeof(x0)(xatol), maxiters=maxiters-it)
+                xatol=typeof(x0)(xatol), maxiters=maxiters)
 end
 
 """
