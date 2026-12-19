@@ -32,19 +32,17 @@ plane = lvira(initial_plane, fraction, cell, neighbor_fractions, neighbor_cells)
 ```
 
 The ordinary operations allocate only for values they return. In cell loops,
-use `StaticNgon` and `intersect!` with reusable workspaces. `lvira` likewise
+use `PolygonBuffer` and `intersect!` with reusable workspaces. `lvira` likewise
 accepts reusable `workspace` and `shift_workspace` keyword arguments.
 
 ```julia
-out = StaticNgon(cell)       # default capacity is safe for normal clipping
-scratch = StaticNgon(cell)
+out = PolygonBuffer(cell)
+scratch = PolygonBuffer(cell)
 intersect!(out, cell, interface)
 area = smeasure(out)
 ```
 
-`capacity(polygon)` reports a static workspace's vertex limit. Supply a larger
-capacity when a workflow can create more intermediate vertices; operations
-throw an `ArgumentError` rather than writing past it.
+Buffers grow on demand, so steady-state calls do not allocate.
 
 ## Moment and parabolic reconstruction
 
@@ -58,7 +56,7 @@ plane = mof(initial_plane, fraction, liquid_moment, cell)
 
 `Parabola(normal, shift, curvature, origin)` represents the liquid side of
 `normal ⋅ (x - origin) - shift + curvature/2 * (tangent ⋅ (x - origin))^2 ≤ 0`.
-Parabolic clipping returns a `StaticParabolicNgon`; its marked arc faces make
+Parabolic clipping returns a `ParabolicPolygonBuffer`; its marked arc faces make
 `smeasure` and `moments` exact without tessellating the curve. `pmof` and
 `plvira` take a supplied curvature, while `prost` searches a bounded curvature
 range along with the normal using Optim.jl:
@@ -70,10 +68,9 @@ curve = prost(initial_plane, fraction, cell, neighbor_fractions, neighbor_cells;
               curvature_bounds=(-8u"m^-1", 8u"m^-1"))
 ```
 
-Reusable `StaticParabolicNgon(cell, curve)` workspaces remove allocations from
+Reusable `ParabolicPolygonBuffer(cell)` workspaces remove allocations from
 repeated parabolic clipping and moment calls, and provide reconstruction scratch
-storage. Its capacity defaults to twice the cell's vertex count plus two, which
-accommodates a quadratic edge intersection on every face.
+storage.
 
 ## Performance checks
 

@@ -19,6 +19,13 @@ function Parabola(𝛈::AbstractVector{T}, shift::S, curvature::K, origin::P) wh
     return Parabola{T,S,K,P}(SVector{2,T}(𝛈), shift, curvature, origin)
 end
 
+Base.convert(::Type{C}, p::C) where {C<:Parabola} = p
+function Base.convert(::Type{Parabola{T,S,K,P}}, p::Parabola) where
+    {T<:Real,S<:Quantity,K<:Quantity,P<:Point}
+    return Parabola{T,S,K,P}(SVector{2,T}(p.𝛈), convert(S, p.shift),
+        convert(K, p.curvature), convert(P, p.origin))
+end
+
 normal(p::Parabola) = p.𝛈
 tangent(p::Parabola) = SVector(-p.𝛈[2], p.𝛈[1])
 complement(p::Parabola) = Parabola(-p.𝛈, -p.shift, -p.curvature, p.origin)
@@ -31,45 +38,75 @@ complement(p::Parabola) = Parabola(-p.𝛈, -p.shift, -p.curvature, p.origin)
 end
 
 """
-    StaticParabolicNgon(polygon, parabola[, capacity])
+    ParabolicPolygonBuffer(point_type; capacity=32)
+    ParabolicPolygonBuffer(cell; capacity=max(8, 3 * number of cell vertices))
 
-Fixed-capacity polygonal representation of a clipped parabolic region.  Each
-entry in `parabolic_faces` describes the edge beginning at the corresponding
-vertex.  A `true` value means that edge is the parabolic arc, rather than the
-straight chord joining its endpoints.  This keeps clipping and exact moment
-evaluation allocation-free after workspace construction.
+Growable polygonal representation of a clipped parabolic region. Each entry in
+`parabolic_faces` describes the edge beginning at the corresponding vertex; a
+`true` value means that edge is the parabolic arc rather than the straight
+chord joining its endpoints. Storage grows on demand and a warmed buffer does
+not allocate. A buffer must not be shared between concurrent tasks.
 """
-mutable struct StaticParabolicNgon{N,P,C,M}
-    const vertices::MVector{N,P}
-    const parabolic_faces::MVector{N,Bool}
+mutable struct ParabolicPolygonBuffer{P<:Point, C<:Parabola, M}
+    const vertices::Vector{P}
+    const parabolic_faces::Vector{Bool}
     nr_verts::Int
     curve::C
     complement::Bool
     original_moments::M
 end
 
-function StaticParabolicNgon(P, p::Parabola, original_moments, N::Integer=32)
-    return StaticParabolicNgon{N,P,typeof(p),typeof(original_moments)}(
-        MVector{N,P}(undef), MVector{N,Bool}(undef), 0, p, false, original_moments)
+@inline function _parabolic_buffer_types(::Type{P}) where {P<:Point}
+    Q = _coord_type(P)
+    R = typeof(ustrip(zero(Q)))
+    K = typeof(oneunit(Q) / oneunit(Q)^2)
+    C = Parabola{R, Q, K, P}
+    M = typeof(_zero_moments(P))
+    return C, M
 end
 
-function StaticParabolicNgon(c::Ngon, p::Parabola,
-    N::Integer=max(8, 3length(c.vertices)))
-    return StaticParabolicNgon(eltype(c.vertices), p, moments(c), N)
+@inline function _zero_parabola(::Type{P}) where {P<:Point}
+    Q = _coord_type(P)
+    R = typeof(ustrip(zero(Q)))
+    K = typeof(oneunit(Q) / oneunit(Q)^2)
+    origin = convert(P, Point(zero(Q), zero(Q)))
+    return Parabola(SVector{2, R}(zero(R), zero(R)), zero(Q), zero(K), origin)
 end
 
-function StaticParabolicNgon(c::StaticNgon{N,P}, p::Parabola,
-    capacity::Integer=max(8, 3c.nr_verts)) where {N,P}
-    return StaticParabolicNgon(P, p, moments(c), capacity)
+function ParabolicPolygonBuffer(::Type{P}; capacity::Integer=32) where {P<:Point}
+    C, M = _parabolic_buffer_types(P)
+    return ParabolicPolygonBuffer{P, C, M}(
+        Vector{P}(undef, capacity), Vector{Bool}(undef, capacity), 0,
+        _zero_parabola(P), false, _zero_moments(P))
 end
 
-"""Maximum number of vertices that a `StaticParabolicNgon` can store."""
-capacity(poly::StaticParabolicNgon) = length(poly.vertices)
+ParabolicPolygonBuffer(c::Ngon; capacity::Integer=max(8, 3 * nvertices(c))) =
+    ParabolicPolygonBuffer(eltype(c.vertices); capacity=capacity)
+ParabolicPolygonBuffer(c::PolygonBuffer; capacity::Integer=max(8, 3 * nvertices(c))) =
+    ParabolicPolygonBuffer(eltype(c.vertices); capacity=capacity)
 
-function _require_capacity(out::StaticParabolicNgon, required::Integer)
-    capacity(out) ≥ required || throw(ArgumentError(
-        "StaticParabolicNgon capacity $(capacity(out)) is too small; clipping needs at least $required vertices"))
-    return nothing
+"""Number of vertices currently stored in `buffer`."""
+nvertices(buffer::ParabolicPolygonBuffer) = buffer.nr_verts
+
+@inline function _ensure_capacity!(buffer::ParabolicPolygonBuffer, required::Integer)
+    length(buffer.vertices) < required && begin
+        newlen = max(required, max(2, 2 * length(buffer.vertices)))
+        resize!(buffer.vertices, newlen)
+        resize!(buffer.parabolic_faces, newlen)
+    end
+    return buffer
+end
+
+@inline function _push_vertex!(buffer::ParabolicPolygonBuffer, vertex::Point)
+    if buffer.nr_verts == length(buffer.vertices)
+        newlen = max(2, 2 * length(buffer.vertices))
+        resize!(buffer.vertices, newlen)
+        resize!(buffer.parabolic_faces, newlen)
+    end
+    buffer.nr_verts += 1
+    @inbounds buffer.vertices[buffer.nr_verts] = vertex
+    @inbounds buffer.parabolic_faces[buffer.nr_verts] = false
+    return buffer.nr_verts
 end
 
 @inline function _polygon_moments(vertices, nverts::Integer, fallback)
@@ -106,7 +143,7 @@ end
     return area, SVector(moment, moment)
 end
 
-function moments(c::StaticNgon{N,P}) where {N,P}
+function moments(c::PolygonBuffer{P}) where {P}
     if c.nr_verts == 0
         fallback = _zero_moments(P)
     else
@@ -149,7 +186,7 @@ function _parabolic_correction(p::Parabola, v1::Point, v2::Point)
     return Δarea, SVector(Δx, Δy)
 end
 
-function moments(poly::StaticParabolicNgon)
+function moments(poly::ParabolicPolygonBuffer)
     raw_area, raw_moment = _polygon_moments(poly.vertices, poly.nr_verts, poly.original_moments)
     if poly.nr_verts ≥ 2
         for index in 1:poly.nr_verts
@@ -165,14 +202,14 @@ function moments(poly::StaticParabolicNgon)
         (raw_area, raw_moment)
 end
 
-smeasure(poly::StaticParabolicNgon) = moments(poly)[1]
+smeasure(poly::ParabolicPolygonBuffer) = moments(poly)[1]
 
 @inline function _same_point(v1::Point, v2::Point; tol::Real=32eps())
     return abs(ustrip(v1.coords.x - v2.coords.x)) ≤ tol &&
            abs(ustrip(v1.coords.y - v2.coords.y)) ≤ tol
 end
 
-function _append_parabolic_vertex!(out::StaticParabolicNgon, vertex::Point,
+function _append_parabolic_vertex!(out::ParabolicPolygonBuffer, vertex::Point,
     previous_is_parabolic::Bool)
     if out.nr_verts > 0 && _same_point(out.vertices[1], vertex)
         out.parabolic_faces[out.nr_verts] = previous_is_parabolic
@@ -180,14 +217,10 @@ function _append_parabolic_vertex!(out::StaticParabolicNgon, vertex::Point,
     elseif out.nr_verts > 0 && _same_point(out.vertices[out.nr_verts], vertex)
         return out
     end
-    out.nr_verts < capacity(out) || throw(ArgumentError(
-        "StaticParabolicNgon capacity $(capacity(out)) is too small for this clipping operation"))
     if out.nr_verts > 0
         out.parabolic_faces[out.nr_verts] = previous_is_parabolic
     end
-    out.nr_verts += 1
-    out.vertices[out.nr_verts] = vertex
-    out.parabolic_faces[out.nr_verts] = false
+    _push_vertex!(out, vertex)
     return out
 end
 
@@ -247,9 +280,8 @@ end
     return distance(p, _edge_point(v1, v2, s)) ≤ zero(d)
 end
 
-function _clip_negative_parabola!(out::StaticParabolicNgon, verts, p::Parabola)
+function _clip_negative_parabola!(out::ParabolicPolygonBuffer, verts, p::Parabola)
     nverts = length(verts)
-    _require_capacity(out, 3nverts)
     out.nr_verts = 0
     nverts == 0 && return out
     all_inside = true
@@ -343,7 +375,8 @@ faces are arcs, so `smeasure(out)` and `moments(out)` are exact up to floating
 point round-off.  The implementation clips the complement for positive
 curvature, where the retained side can otherwise be non-convex.
 """
-function Base.intersect!(out::StaticParabolicNgon, c::Ngon, p::Parabola)
+function Base.intersect!(out::ParabolicPolygonBuffer, c::Ngon, p::Parabola)
+    p = convert(typeof(out.curve), p)
     out.original_moments = moments(c)
     out.curve = p
     out.complement = p.curvature > zero(p.curvature)
@@ -352,7 +385,8 @@ function Base.intersect!(out::StaticParabolicNgon, c::Ngon, p::Parabola)
     return _clip_negative_parabola!(out, c.vertices, pwork)
 end
 
-function Base.intersect!(out::StaticParabolicNgon, c::StaticNgon, p::Parabola)
+function Base.intersect!(out::ParabolicPolygonBuffer, c::PolygonBuffer, p::Parabola)
+    p = convert(typeof(out.curve), p)
     out.original_moments = moments(c)
     out.curve = p
     out.complement = p.curvature > zero(p.curvature)
@@ -362,20 +396,20 @@ function Base.intersect!(out::StaticParabolicNgon, c::StaticNgon, p::Parabola)
 end
 
 function Base.intersect(c::Ngon, p::Parabola)
-    out = StaticParabolicNgon(c, p)
+    out = ParabolicPolygonBuffer(c)
     return intersect!(out, c, p)
 end
 
 function smeasure(p::Parabola, c::Ngon;
-    workspace::Union{Nothing,StaticParabolicNgon}=nothing)
-    out = isnothing(workspace) ? StaticParabolicNgon(c, p) : workspace
+    workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing)
+    out = isnothing(workspace) ? ParabolicPolygonBuffer(c) : workspace
     intersect!(out, c, p)
     return smeasure(out)
 end
 
-function smeasure(p::Parabola, c::StaticNgon;
-    workspace::Union{Nothing,StaticParabolicNgon}=nothing)
-    out = isnothing(workspace) ? StaticParabolicNgon(c, p) : workspace
+function smeasure(p::Parabola, c::PolygonBuffer;
+    workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing)
+    out = isnothing(workspace) ? ParabolicPolygonBuffer(c) : workspace
     intersect!(out, c, p)
     return smeasure(out)
 end
@@ -383,17 +417,17 @@ end
 function moments(p::Union{PlanarHS{2},Parabola}, c::Ngon;
     workspace=nothing)
     if p isa PlanarHS
-        out = isnothing(workspace) ? StaticNgon(c) : workspace
+        out = isnothing(workspace) ? PolygonBuffer(c) : workspace
         intersect!(out, c, p)
         return moments(out)
     end
-    out = isnothing(workspace) ? StaticParabolicNgon(c, p) : workspace
+    out = isnothing(workspace) ? ParabolicPolygonBuffer(c) : workspace
     intersect!(out, c, p)
     return moments(out)
 end
 
 function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
-    origin::Point, target_area::Quantity; workspace::Union{Nothing,StaticParabolicNgon}=nothing,
+    origin::Point, target_area::Quantity; workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing,
     iterations::Integer=56)
     total_area = smeasure(c)
     lo = zero(total_area)
@@ -424,7 +458,7 @@ function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
     target_area == zero(target_area) && return lower
     target_area == total_area && return upper
     p = Parabola(𝛈, lower, curvature, origin)
-    out = isnothing(workspace) ? StaticParabolicNgon(c, p) : workspace
+    out = isnothing(workspace) ? ParabolicPolygonBuffer(c) : workspace
     for _ in 1:iterations
         middle = (lower + upper) / 2
         p = Parabola(𝛈, middle, curvature, origin)
@@ -439,7 +473,7 @@ function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
 end
 
 function _parabola_with_area(θ::Real, curvature::Quantity, area::Quantity, c::Ngon,
-    origin::Point; workspace::Union{Nothing,StaticParabolicNgon}=nothing)
+    origin::Point; workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing)
     𝛈 = angle_to_normal(θ)
     shift = _parabolic_shift(c, 𝛈, curvature, origin, area; workspace=workspace)
     return Parabola(𝛈, shift, curvature, origin)

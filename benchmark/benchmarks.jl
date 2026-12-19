@@ -19,25 +19,25 @@ function reconstruction_fixture()
     initial = PlanarHS(SVector(cos(1.2), sin(1.2)), 0u"m")
     cells = view(mesh, 1:9)
     cell_areas = smeasure.(cells)
-    workspace = StaticNgon(central)
-    shifts = MVector{32, Float64}(undef)
+    workspace = PolygonBuffer(central)
+    shifts = Vector{Float64}(undef, 32)
 
     return (; mesh, central, cells, fractions, initial, cell_areas, workspace, shifts)
 end
 
 const QUAD = Quadrangle((-0.1, -0.1), (0.9, -0.1), (0.9, 0.9), (-0.1, 0.9))
 const HALFSPACE = PlanarHS(SVector(cos(0.61), sin(0.61)), 0.42u"m")
-const CLIP_OUTPUT = StaticNgon(QUAD)
-const CLIP_WORKSPACE = StaticNgon(QUAD)
-const SHIFT_WORKSPACE = StaticNgon(QUAD)
-const SHIFT_SCRATCH = MVector{32, Float64}(undef)
+const CLIP_OUTPUT = PolygonBuffer(QUAD)
+const CLIP_WORKSPACE = PolygonBuffer(QUAD)
+const SHIFT_WORKSPACE = PolygonBuffer(QUAD)
+const SHIFT_SCRATCH = Vector{Float64}(undef, 32)
 const SHIFT_NORMAL = SVector(cos(0.61), sin(0.61))
 const SHIFT_AREA = 0.37u"m^2"
 const CURVED_LEVELSET = (x, y) -> y - (0.35u"m" + 0.15 * (x / u"m")^2 * u"m")
 const RECONSTRUCTION = reconstruction_fixture()
 const PARABOLA_ORIGIN = Point(0u"m", 0u"m")
 const PARABOLA = Parabola(SVector(0.0, 1.0), 0.4u"m", -0.4u"m^-1", PARABOLA_ORIGIN)
-const PARABOLA_OUTPUT = StaticParabolicNgon(QUAD, PARABOLA)
+const PARABOLA_OUTPUT = ParabolicPolygonBuffer(QUAD)
 const PARABOLA_AREA = smeasure(PARABOLA, QUAD)
 const PARABOLA_MOMENT = moments(PARABOLA, QUAD)[2]
 const MOF_INITIAL = PlanarHS(SVector(cos(1.2), sin(1.2)), 0u"m")
@@ -49,7 +49,7 @@ const PMOF_FRACTION = PARABOLA_AREA / smeasure(QUAD)
 const STENCIL_PARABOLA = Parabola(SVector(0.0, 1.0), 0.1u"m", -0.5u"m^-1", PARABOLA_ORIGIN)
 const STENCIL_FRACTIONS = [smeasure(STENCIL_PARABOLA, cell) / smeasure(cell)
     for cell in RECONSTRUCTION.cells]
-const STENCIL_WORKSPACE = StaticParabolicNgon(RECONSTRUCTION.central, STENCIL_PARABOLA)
+const STENCIL_WORKSPACE = ParabolicPolygonBuffer(RECONSTRUCTION.central)
 const TRIANGLE = Triangle((0., 0.), (1., 0.), (0., 1.))
 
 function lvira_sweep_fixture(; N=64)
@@ -68,8 +68,8 @@ end
 
 function lvira_sweep(mesh, inds, αs; α_tol=1E-8)
     recons = PlanarHS[]
-    workspace = StaticNgon(mesh[1])
-    shift_workspace = MVector{30, Float64}(undef)
+    workspace = PolygonBuffer(mesh[1])
+    shift_workspace = Vector{Float64}(undef, 30)
     for i = 2 : size(inds, 1)-1, j = 2 : size(inds, 2)-1
         if αs[i, j] < α_tol || αs[i, j] > 1 - α_tol
             continue

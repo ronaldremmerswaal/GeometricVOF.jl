@@ -18,8 +18,8 @@ edge node (for example a bubble strictly inside a single cell) are not detected.
 """
 function smeasure(Φ::F, c::Ngon;
     nref::Int=8,
-    workspaces=(StaticNgon(c, 2 * nref * length(c.vertices) + 2),
-                StaticNgon(c, 2 * nref * length(c.vertices) + 2)),
+    workspaces=(PolygonBuffer(c; capacity=2 * nref * length(c.vertices) + 2),
+                PolygonBuffer(c; capacity=2 * nref * length(c.vertices) + 2)),
     gl_data=DEFAULT_GL_DATA,
     maxdepth::Int=4,
 ) where {F}
@@ -102,7 +102,7 @@ function _smeasure(Φ::F, c::Ngon, nref::Int, workspaces, gl_data, maxdepth::Int
     return total
 end
 
-function ngon_approx!(Φc_approx::StaticNgon{N}, Φ::F, c::StaticNgon, inside_verts::AbstractVector{Bool}, Method) where {N, F}
+function ngon_approx!(Φc_approx::PolygonBuffer, Φ::F, c::PolygonBuffer, inside_verts::AbstractVector{Bool}, Method) where {F}
     verts = c.vertices
 
     needed = 0
@@ -113,12 +113,11 @@ function ngon_approx!(Φc_approx::StaticNgon{N}, Φ::F, c::StaticNgon, inside_ve
             needed += 1
         end
     end
-    capacity(Φc_approx) ≥ needed || throw(ArgumentError(
-        "StaticNgon capacity $(capacity(Φc_approx)) is too small; polygon approximation needs at least $needed vertices"))
+    _ensure_capacity!(Φc_approx, needed)
 
     vdx = findfirst(inside_verts)
 
-    edge_is_hf = MVector{N, Bool}(undef)
+    edge_is_hf = Vector{Bool}(undef, needed)
 
     new_idx = 0
     for _ = 1 : c.nr_verts
@@ -187,14 +186,13 @@ function hf_measure(Φ::F, v1::Point, v2::Point, Method, gl_data) where {F}
     return -h^2 * ans / 2, ok
 end
 
-function refine_edges!(ref_c::StaticNgon, c::Ngon; nref::Int=2)
+function refine_edges!(ref_c::PolygonBuffer, c::Ngon; nref::Int=2)
     nref ≥ 1 || throw(ArgumentError(
         "Refinement nref (given by $nref) must be a positive integer"))
 
     vs = vertices(c)
     needed = nref * length(vs)
-    capacity(ref_c) ≥ needed || throw(ArgumentError(
-        "StaticNgon capacity $(capacity(ref_c)) is too small; edge refinement needs at least $needed vertices"))
+    _ensure_capacity!(ref_c, needed)
 
     new_idx = 0
     for vdx ∈ eachindex(vs)

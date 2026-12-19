@@ -9,12 +9,14 @@
     @test GeometricVOF.normal(plane) === plane.𝛈
 
     # The convenience and reusable-workspace paths agree.
-    workspace = StaticNgon(square)
+    workspace = PolygonBuffer(square)
     clipped = intersect!(workspace, square, plane)
     @test clipped === workspace
     @test smeasure(plane, square) == smeasure(workspace)
-    @test capacity(workspace) ≥ 5
-    @test_throws ArgumentError intersect!(StaticNgon(square, 3), square, plane)
+    @test nvertices(workspace) == 4
+    small = PolygonBuffer(square; capacity=1)
+    intersect!(small, square, plane)
+    @test isapprox(smeasure(small), 0.5u"m^2"; rtol=10eps())
 
     # Shift inversion respects the coordinate unit rather than assuming metres.
     cm_square = Quadrangle((0u"cm", 0u"cm"), (100u"cm", 0u"cm"),
@@ -37,9 +39,9 @@ end
 
 @testset "empty buffer measure type" begin
     cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
-    empty = StaticNgon(cell)
-    filled = StaticNgon(cell)
-    GeometricVOF.copy!(filled, cell)
+    empty = PolygonBuffer(cell)
+    filled = PolygonBuffer(cell)
+    copy!(filled, cell)
     @test empty.nr_verts == 0
     m_empty = @inferred smeasure(empty)
     m_filled = @inferred smeasure(filled)
@@ -49,7 +51,7 @@ end
 
     cm_cell = Quadrangle((0u"cm", 0u"cm"), (100u"cm", 0u"cm"),
         (100u"cm", 100u"cm"), (0u"cm", 100u"cm"))
-    cm_empty = StaticNgon(eltype(cm_cell.vertices))
+    cm_empty = PolygonBuffer(eltype(cm_cell.vertices))
     m_cm_empty = @inferred smeasure(cm_empty)
     m_cm_filled = @inferred smeasure(cm_cell)
     @test typeof(m_cm_empty) == typeof(m_cm_filled)

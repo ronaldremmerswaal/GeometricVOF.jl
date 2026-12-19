@@ -68,11 +68,11 @@ end
 function donating_region(s::Segment{𝔼{2}}, velo::AbstractVector,
     dt::Quantity; α::Union{Nothing, Quantity}=nothing)
 
-    out = StaticNgon(eltype(s.vertices))
+    out = PolygonBuffer(eltype(s.vertices))
     Ngon(donating_region!(out, s, velo, dt; α=α))
 end
 
-function donating_region!(out::StaticNgon, s::Segment{𝔼{2}}, velo::AbstractVector,
+function donating_region!(out::PolygonBuffer, s::Segment{𝔼{2}}, velo::AbstractVector,
     dt::Quantity; α::Union{Nothing, Quantity}=nothing)
 
     v1, v2 = vertices(s)
@@ -80,12 +80,11 @@ function donating_region!(out::StaticNgon, s::Segment{𝔼{2}}, velo::AbstractVe
     v1_pre = v1 - Vec(dt * velo[1][1], dt * velo[1][2])
     v2_pre = v2 - Vec(dt * velo[2][1], dt * velo[2][2])
 
-    out.vertices[1] = v1
-    out.vertices[2] = v2
-    out.vertices[3] = v2_pre
-    out.vertices[4] = v1_pre
-    out.nr_verts = 4
-    out.interface_index = 0
+    empty!(out)
+    _push_vertex!(out, v1)
+    _push_vertex!(out, v2)
+    _push_vertex!(out, v2_pre)
+    _push_vertex!(out, v1_pre)
 
     if !isnothing(α)
         s_pre = Segment(v1_pre, v2_pre)
@@ -104,9 +103,9 @@ function donating_region!(out::StaticNgon, s::Segment{𝔼{2}}, velo::AbstractVe
         vmid_pre_x = (v1_pre.coords.x + v2_pre.coords.x) / 2 + n_x * scaling
         vmid_pre_y = (v1_pre.coords.y + v2_pre.coords.y) / 2 + n_y * scaling
 
+        _ensure_capacity!(out, 5)
         out.vertices[4] = Point(vmid_pre_x, vmid_pre_y)
-        out.vertices[5] = v1_pre
-        out.nr_verts = 5
+        _push_vertex!(out, v1_pre)
     end
 
     return out

@@ -10,7 +10,7 @@ function lvira(p0::PlanarHS{2}, α_central::T, c_central::Ngon,
     cmeasures::AbstractArray{Q}=smeasure.(cs);
     verbose::Bool=false,
     xatol::Real=√eps(T),
-    workspace::StaticNgon=StaticNgon(c_central),
+    workspace::PolygonBuffer=PolygonBuffer(c_central),
     shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, length(c_central.vertices)),
 ) where {T<:Real, Q<:Quantity}
     _validate_reconstruction_inputs(α_central, αs, cs, cmeasures)
@@ -34,14 +34,14 @@ end
 
 function lvira_costfun(p::PlanarHS{2}, cs::Union{SubDomain, AbstractArray{<:Ngon}}, αs::AbstractArray{T},
     cmeasures::AbstractArray{Q}, c_central::Ngon;
-    workspace::StaticNgon=StaticNgon(c_central),
+    workspace::PolygonBuffer=PolygonBuffer(c_central),
 ) where {T<:Real, Q<:Quantity}
     _lvira_costfun(p, cs, αs, cmeasures, c_central; workspace=workspace)
 end
 
-function lvira_costfun(p::PlanarHS{2}, cs::AbstractVector{<:StaticNgon},
-    αs::AbstractVector{T}, cmeasures::AbstractVector{Q}, c_central::StaticNgon;
-    workspace::StaticNgon=StaticNgon(eltype(c_central.vertices), capacity(c_central) + 2),
+function lvira_costfun(p::PlanarHS{2}, cs::AbstractVector{<:PolygonBuffer},
+    αs::AbstractVector{T}, cmeasures::AbstractVector{Q}, c_central::PolygonBuffer;
+    workspace::PolygonBuffer=PolygonBuffer(c_central),
 ) where {T<:Real, Q<:Quantity}
     _lvira_costfun(p, cs, αs, cmeasures, c_central; workspace=workspace)
 end
@@ -95,7 +95,7 @@ end
     return nothing
 end
 
-function _parabolic_monomials(poly::StaticParabolicNgon)
+function _parabolic_monomials(poly::ParabolicPolygonBuffer)
     p = poly.curve
     τ0 = zero(p.shift)
     i0 = zero(τ0)
@@ -120,7 +120,7 @@ function _parabolic_monomials(poly::StaticParabolicNgon)
     return i0, i1, i2, i3, i4, i5
 end
 
-function _parabolic_shift_derivatives(poly::StaticParabolicNgon)
+function _parabolic_shift_derivatives(poly::ParabolicPolygonBuffer)
     i0, i1, i2, i3, _, _ = _parabolic_monomials(poly)
     p = poly.curve
     i0 == zero(i0) && return zero(p.shift), zero(p.shift^2)
@@ -129,7 +129,7 @@ function _parabolic_shift_derivatives(poly::StaticParabolicNgon)
     return poly.complement ? -raw_angle : raw_angle, curvature
 end
 
-function _parabolic_volume_derivatives(poly::StaticParabolicNgon, dshift_angle, dshift_curvature)
+function _parabolic_volume_derivatives(poly::ParabolicPolygonBuffer, dshift_angle, dshift_curvature)
     i0, i1, i2, i3, _, _ = _parabolic_monomials(poly)
     p = poly.curve
     dshift = poly.complement ? -dshift_angle : dshift_angle
@@ -138,7 +138,7 @@ function _parabolic_volume_derivatives(poly::StaticParabolicNgon, dshift_angle, 
     return poly.complement ? -raw_angle : raw_angle, curvature
 end
 
-function _parabolic_first_moment_angle_derivative(poly::StaticParabolicNgon, dshift_angle)
+function _parabolic_first_moment_angle_derivative(poly::ParabolicPolygonBuffer, dshift_angle)
     i0, i1, i2, i3, i4, i5 = _parabolic_monomials(poly)
     p = poly.curve
     dshift = poly.complement ? -dshift_angle : dshift_angle
@@ -151,7 +151,7 @@ function _parabolic_first_moment_angle_derivative(poly::StaticParabolicNgon, dsh
     return poly.complement ? -derivative : derivative
 end
 
-function _planar_first_moment_angle_derivative(poly::StaticNgon, p::PlanarHS)
+function _planar_first_moment_angle_derivative(poly::PolygonBuffer, p::PlanarHS)
     poly.interface_index == 0 && return SVector(zero(p.shift^3), zero(p.shift^3))
     v1 = poly.vertices[poly.interface_index]
     v2 = poly.vertices[mod1(poly.interface_index + 1, poly.nr_verts)]
@@ -177,7 +177,7 @@ The returned `PlanarHS` has the requested liquid volume and minimizes the
 Euclidean first-moment mismatch.
 """
 function mof(p0::PlanarHS{2}, α::Real, first_moment, c::Ngon;
-    workspace::StaticNgon=StaticNgon(c),
+    workspace::PolygonBuffer=PolygonBuffer(c),
     shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, length(c.vertices)),
     xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
@@ -202,11 +202,7 @@ function mof(p0::PlanarHS{2}, α::Real, first_moment, c::Ngon;
 end
 
 function _parabolic_workspace(c::Ngon, p::Parabola, cs=())
-    nvertices = length(c.vertices)
-    for neighbor in cs
-        nvertices = max(nvertices, length(neighbor.vertices))
-    end
-    return StaticParabolicNgon(c, p, max(8, 3nvertices))
+    return ParabolicPolygonBuffer(c)
 end
 
 """
@@ -219,7 +215,7 @@ coordinate frame and defaults to `centroid(cell)`.
 """
 function pmof(p0::PlanarHS{2}, α::Real, first_moment, curvature::Quantity, c::Ngon;
     origin::Point=centroid(c),
-    workspace::Union{Nothing,StaticParabolicNgon}=nothing,
+    workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing,
     xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
     step_max::Real=.5,
@@ -277,7 +273,7 @@ function plvira(p0::PlanarHS{2}, α::Real, curvature::Quantity, c::Ngon,
     αs::AbstractArray{<:Real}, cs::Union{SubDomain,AbstractArray{<:Ngon}};
     cmeasures::AbstractArray{<:Quantity}=smeasure.(cs),
     origin::Point=centroid(c),
-    workspace::Union{Nothing,StaticParabolicNgon}=nothing,
+    workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing,
     xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
     step_max::Real=.5,
@@ -315,7 +311,7 @@ function prost(p0::PlanarHS{2}, α::Real, c::Ngon,
     cmeasures::AbstractArray{<:Quantity}=smeasure.(cs),
     curvature_bounds=nothing,
     origin::Point=centroid(c),
-    workspace::Union{Nothing,StaticParabolicNgon}=nothing,
+    workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing,
     maxiters::Integer=100,
 )
     _validate_fraction(α)

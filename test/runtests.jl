@@ -13,5 +13,6 @@ using Unitful
     include("parabola.jl")
     include("lvira.jl")
     include("donating_region.jl")
+    include("allocations.jl")
     include("aqua.jl")
 end

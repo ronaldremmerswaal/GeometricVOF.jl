@@ -103,7 +103,7 @@ end
     αs = copy(clipped)
     αs[excluded[1]] = 0.5
     err, _ = GeometricVOF.lvira_costfun(p, cs, αs, cmeasures, c_central;
-        workspace=StaticNgon(c_central))
+        workspace=PolygonBuffer(c_central))
     ω(α) = 1 / (α * (1 - α) + 1e-2)
     hand = sum(ω(αs[i]) * ((i in excluded ? 0.0 : clipped[i]) - αs[i])^2
         for i in eachindex(cs))
@@ -120,7 +120,7 @@ end
     ref_vol = 0.5 * smeasure(c_central)
     N = 4000
     Δθ = 2π / N
-    ws = StaticNgon(c_central)
+    ws = PolygonBuffer(c_central)
     costs = Vector{Float64}(undef, N)
     for k in 0:N-1
         θ = k * Δθ

@@ -52,8 +52,8 @@
         sq = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
         clip = Ngon((.2, .2), (.8, .2), (.8, .8), (.2, .8))
         clip_rep = Ngon((.2, .2), (.2, .2), (.8, .2), (.8, .8), (.2, .8))
-        out = StaticNgon(sq, 16)
-        out_rep = StaticNgon(sq, 16)
+        out = PolygonBuffer(sq; capacity=16)
+        out_rep = PolygonBuffer(sq; capacity=16)
         intersect!(out, sq, clip)
         intersect!(out_rep, sq, clip_rep)
         @test isapprox(smeasure(out_rep), smeasure(out); rtol=10eps())
@@ -99,7 +99,7 @@
                     s = η[1] * vi.coords.x + η[2] * vi.coords.y
                 end
                 p = PlanarHS(η, s)
-                out = StaticNgon(poly)
+                out = PolygonBuffer(poly)
                 intersect!(out, poly, p)
                 removed = any(v -> distance(p, v) > zero(distance(p, v)), pts)
                 0 < out.nr_verts && removed || continue
@@ -125,7 +125,7 @@
         # Reproducer: plane through two vertices, vertex list starting at (1,1)
         sq = Quadrangle((1, 1), (0, 1), (0, 0), (1, 0))
         p = PlanarHS(SVector(1, 1) / √2, (1 / √2)u"m")
-        out = StaticNgon(sq)
+        out = PolygonBuffer(sq)
         intersect!(out, sq, p)
         ii = out.interface_index
         @test ii > 0
@@ -142,12 +142,14 @@
         end
         comb = Ngon(pts...)
         p = PlanarHS([0, 1], 0.7u"m")
-        out = StaticNgon(comb, 32)
+        out = PolygonBuffer(comb; capacity=32)
         intersect!(out, comb, p)
         @test out.nr_verts == 10
         @test isapprox(smeasure(out), 0.455u"m^2"; rtol=1e-12)
-        too_small = StaticNgon(comb, length(comb.vertices) + 1)
-        @test_throws ArgumentError intersect!(too_small, comb, p)
+        small = PolygonBuffer(comb; capacity=1)
+        intersect!(small, comb, p)
+        @test small.nr_verts == 10
+        @test isapprox(smeasure(small), 0.455u"m^2"; rtol=1e-12)
     end
 
     @testset "shift" begin
@@ -202,8 +204,8 @@
             rel = abs(BigFloat(ustrip(smeasure(cell))) - ref_area) / abs(ref_area)
             @test rel ≤ 1e-13
 
-            buf = StaticNgon(cell)
-            GeometricVOF.copy!(buf, cell)
+            buf = PolygonBuffer(cell)
+            copy!(buf, cell)
             rel_buf = abs(BigFloat(ustrip(smeasure(buf))) - ref_area) / abs(ref_area)
             @test rel_buf ≤ 1e-13
 

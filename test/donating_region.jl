@@ -92,7 +92,7 @@ end
     # interface_index is reset even when no volume correction is requested
     s = Segment((0, 0), (0, 1))
     velo = [U * [1.0, 0.0], U * [1.0, 0.0]]
-    buf = StaticNgon(eltype(s.vertices), 8)
+    buf = PolygonBuffer(eltype(s.vertices); capacity=8)
     buf.interface_index = 7
     donating_region!(buf, s, velo, dt)
     @test buf.interface_index == 0
