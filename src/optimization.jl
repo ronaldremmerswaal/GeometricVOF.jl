@@ -1,4 +1,4 @@
-function brent_min(f_and_df::F, x0::Real; xatol::Real=√(eps(typeof(x0))), xrtol::Real=0, maxiters::Int=25, step_max::Real=floatmax(typeof(x0)), verbose::Bool=false) where {F}
+function brent_min(f_and_df::F, x0::Real; xatol::Real=√(eps(typeof(x0))), xrtol::Real=0, maxiters::Int=25, step_max::Real=floatmax(typeof(x0))) where {F}
     # 1: find a bracket using Newton's method
     # 2: apply Brent's method to the derivative to find the minimum
 
@@ -10,8 +10,6 @@ function brent_min(f_and_df::F, x0::Real; xatol::Real=√(eps(typeof(x0))), xrto
     it = 1
 
     while df * df_prev > 0 && it < maxiters
-        verbose && @info "brent_min: Newton iteration" it x f df
-
         x_prev, df_prev = x, df
         step = - 2f / df
 
@@ -29,8 +27,6 @@ function brent_min(f_and_df::F, x0::Real; xatol::Real=√(eps(typeof(x0))), xrto
     if df * df_prev > 0
         if abs(df) > 100eps(typeof(df)) @warn "brent_min: failed to find a bracket, final x = $x, f = $f, df = $df" end
         return x
-    elseif verbose
-        @info "brent_min: bracket found" it x f df
     end
 
     _brent_zero(x -> f_and_df(x)[2], x_prev, x, df_prev, df;

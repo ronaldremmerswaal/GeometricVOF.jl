@@ -39,13 +39,14 @@
         moments(PlanarHS(derivative_angle - δθ, derivative_volume, cell), cell)[2]) / (2δθ)
     @test isapprox(plane_derivative, plane_fd; rtol=2e-6)
 
-    parabolic_workspace = ParabolicPolygonBuffer(cell)
+    parabolic_workspace = Workspace(cell)
     derivative_curve = GeometricVOF._parabola_with_area(derivative_angle,
         curve.curvature, derivative_volume, cell, origin; workspace=parabolic_workspace)
-    intersect!(parabolic_workspace, cell, derivative_curve)
-    dshift_angle, _ = GeometricVOF._parabolic_shift_derivatives(parabolic_workspace)
+    derivative_buffer = parabolic_workspace.parabolic
+    intersect!(derivative_buffer, cell, derivative_curve)
+    dshift_angle, _ = GeometricVOF._parabolic_shift_derivatives(derivative_buffer)
     parabolic_derivative = GeometricVOF._parabolic_first_moment_angle_derivative(
-        parabolic_workspace, dshift_angle)
+        derivative_buffer, dshift_angle)
     curve_plus = GeometricVOF._parabola_with_area(derivative_angle + δθ,
         curve.curvature, derivative_volume, cell, origin; workspace=parabolic_workspace)
     curve_minus = GeometricVOF._parabola_with_area(derivative_angle - δθ,
@@ -82,38 +83,39 @@
     gradient_volume = fractions[5] * smeasure(central)
     gradient_curve = GeometricVOF._parabola_with_area(gradient_angle,
         gradient_curvature, gradient_volume, central, origin)
-    gradient_workspace = ParabolicPolygonBuffer(central)
+    gradient_workspace = Workspace(central)
+    stencil_cells = view(mesh, 1:9)
+    GeometricVOF._gather_stencil!(gradient_workspace, stencil_cells, stencil_areas)
     _, analytic_angle, analytic_curvature = GeometricVOF._parabolic_lvira_costfun(
-        gradient_curve, fractions, view(mesh, 1:9), stencil_areas, central,
-        gradient_workspace)
+        gradient_curve, fractions, central, gradient_workspace)
     angle_plus = GeometricVOF._parabola_with_area(gradient_angle + δθ,
         gradient_curvature, gradient_volume, central, origin; workspace=gradient_workspace)
     angle_minus = GeometricVOF._parabola_with_area(gradient_angle - δθ,
         gradient_curvature, gradient_volume, central, origin; workspace=gradient_workspace)
     finite_angle = (GeometricVOF._parabolic_lvira_costfun(angle_plus, fractions,
-        view(mesh, 1:9), stencil_areas, central, gradient_workspace)[1] -
+        central, gradient_workspace)[1] -
         GeometricVOF._parabolic_lvira_costfun(angle_minus, fractions,
-            view(mesh, 1:9), stencil_areas, central, gradient_workspace)[1]) / (2δθ)
+            central, gradient_workspace)[1]) / (2δθ)
     δκ = 1e-6u"m^-1"
     curvature_plus = GeometricVOF._parabola_with_area(gradient_angle,
         gradient_curvature + δκ, gradient_volume, central, origin; workspace=gradient_workspace)
     curvature_minus = GeometricVOF._parabola_with_area(gradient_angle,
         gradient_curvature - δκ, gradient_volume, central, origin; workspace=gradient_workspace)
     finite_curvature = (GeometricVOF._parabolic_lvira_costfun(curvature_plus, fractions,
-        view(mesh, 1:9), stencil_areas, central, gradient_workspace)[1] -
+        central, gradient_workspace)[1] -
         GeometricVOF._parabolic_lvira_costfun(curvature_minus, fractions,
-            view(mesh, 1:9), stencil_areas, central, gradient_workspace)[1]) / (2δκ)
+            central, gradient_workspace)[1]) / (2δκ)
     @test isapprox(analytic_angle, finite_angle; rtol=2e-6)
     @test isapprox(analytic_curvature, finite_curvature; rtol=2e-6)
 
     plvira_curve = plvira(PlanarHS([1.0, 0.0], 0u"m"), fractions[5],
         stencil_curve.curvature, central, fractions, view(mesh, 1:9);
-        cmeasures=stencil_areas, origin=origin)
+        areas=stencil_areas, origin=origin)
     @test isapprox(plvira_curve.𝛈, stencil_curve.𝛈; atol=5e-4)
     @test isapprox(smeasure(plvira_curve, central) / smeasure(central), fractions[5]; rtol=100eps())
 
     prost_curve = prost(PlanarHS([1.0, 0.0], 0u"m"), fractions[5], central,
-        fractions, view(mesh, 1:9); cmeasures=stencil_areas, origin=origin,
+        fractions, view(mesh, 1:9); areas=stencil_areas, origin=origin,
         curvature_bounds=(-1u"m^-1", 1u"m^-1"), maxiters=50)
     @test prost_curve isa Parabola
     @test isapprox(smeasure(prost_curve, central) / smeasure(central), fractions[5]; rtol=100eps())

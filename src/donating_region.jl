@@ -20,13 +20,6 @@ end
 """
     smeasure(p)
 
-Signed measure of Ngon `p`.
-"""
-smeasure(p::Ngon) = smeasure(p.vertices)
-
-"""
-    smeasure(p)
-
 Signed measure of PolyArea `p`.
 """
 function smeasure(p::PolyArea)
@@ -41,39 +34,14 @@ function smeasure(p::PolyArea)
     M
 end
 
-function smeasure(verts::AbstractVector{<:Point{𝔼{2}}})
-    isempty(verts) && return _zero_area(eltype(verts))
-    x0 = verts[firstindex(verts)].coords.x
-    y0 = verts[firstindex(verts)].coords.y
-    M = zero(x0 * y0)
-    previous = verts[lastindex(verts)]
-    px = previous.coords.x - x0
-    py = previous.coords.y - y0
-    for vdx ∈ eachindex(verts)
-        v1 = verts[vdx]
-        cx = v1.coords.x - x0
-        cy = v1.coords.y - y0
-        M += px * cy - py * cx
-        px, py = cx, cy
-    end
-    M /= 2
-end
-
-function donating_region(s::Segment{𝔼{2}}, u::Function, dt::Quantity;
-    α::Union{Nothing, Quantity}=nothing)
-    velo = [u(to(s.vertices[1])...), u(to(s.vertices[2])...)]
-    donating_region(s, velo, dt, α=α)
-end
-
-function donating_region(s::Segment{𝔼{2}}, velo::AbstractVector,
-    dt::Quantity; α::Union{Nothing, Quantity}=nothing)
-
+function donating_region(s::Segment{𝔼{2}}, velo, dt::Quantity;
+    area::Union{Nothing, Quantity}=nothing)
     out = PolygonBuffer(eltype(s.vertices))
-    Ngon(donating_region!(out, s, velo, dt; α=α))
+    Ngon(donating_region!(out, s, velo, dt; area=area))
 end
 
-function donating_region!(out::PolygonBuffer, s::Segment{𝔼{2}}, velo::AbstractVector,
-    dt::Quantity; α::Union{Nothing, Quantity}=nothing)
+function donating_region!(out::PolygonBuffer, s::Segment{𝔼{2}}, velo,
+    dt::Quantity; area::Union{Nothing, Quantity}=nothing)
 
     v1, v2 = vertices(s)
 
@@ -86,7 +54,7 @@ function donating_region!(out::PolygonBuffer, s::Segment{𝔼{2}}, velo::Abstrac
     _push_vertex!(out, v2_pre)
     _push_vertex!(out, v1_pre)
 
-    if !isnothing(α)
+    if !isnothing(area)
         s_pre = Segment(v1_pre, v2_pre)
         face_measure = Meshes.measure(s)
         swept_measure = Meshes.measure(s_pre)
@@ -97,7 +65,7 @@ function donating_region!(out::PolygonBuffer, s::Segment{𝔼{2}}, velo::Abstrac
         n_x = normal_x(s_pre)
         n_y = normal_y(s_pre)
 
-        volume_err = smeasure(out) - α
+        volume_err = smeasure(out) - area
         scaling = 2 * volume_err / swept_measure
 
         vmid_pre_x = (v1_pre.coords.x + v2_pre.coords.x) / 2 + n_x * scaling

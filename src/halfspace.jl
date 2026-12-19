@@ -22,10 +22,35 @@ end
 
 PolygonBuffer(::Type{P}; capacity::Integer=16) where {P<:Point} =
     PolygonBuffer{P}(Vector{P}(undef, capacity), 0, 0)
-PolygonBuffer(c::Ngon; capacity::Integer=max(8, 3 * nvertices(c))) =
-    PolygonBuffer(eltype(c.vertices); capacity=capacity)
-PolygonBuffer(c::PolygonBuffer; capacity::Integer=max(8, 3 * nvertices(c))) =
-    PolygonBuffer(eltype(c.vertices); capacity=capacity)
+
+"""
+A polygonal cell accepted by the public API: a Meshes `Ngon`, a
+`PolygonBuffer`, an `AbstractVector` of points, or an `NTuple` of points.
+"""
+const Cell = Union{Ngon, PolygonBuffer, AbstractVector{<:Point}, NTuple{N,<:Point} where N}
+
+@inline _vertices(c::Ngon) = c.vertices
+@inline _vertices(c::PolygonBuffer) = view(c.vertices, 1:c.nr_verts)
+@inline _vertices(c::AbstractVector{<:Point}) = c
+@inline _vertices(c::NTuple{N,<:Point}) where {N} = c
+
+@inline _point_type(c::Cell) = eltype(_vertices(c))
+
+PolygonBuffer(c::Cell; capacity::Integer=max(8, 3 * length(_vertices(c)))) =
+    PolygonBuffer(_point_type(c); capacity=capacity)
+
+@inline function _cell_centroid(c::Cell)
+    verts = _vertices(c)
+    n = length(verts)
+    p1 = first(verts)
+    sx = zero(p1.coords.x)
+    sy = zero(p1.coords.y)
+    @inbounds for vertex in verts
+        sx += vertex.coords.x
+        sy += vertex.coords.y
+    end
+    return Point(sx / n, sy / n)
+end
 
 """Number of vertices currently stored in `buffer`."""
 nvertices(buffer::PolygonBuffer) = buffer.nr_verts
@@ -46,18 +71,20 @@ Meshes.vertices(buffer::PolygonBuffer) = view(buffer.vertices, 1:buffer.nr_verts
     return buffer
 end
 
+include("workspace.jl")
+
 abstract type HalfSpace{D} end
 
 import Meshes: Ngon
 
 """
     PlanarHS(normal, shift)
-    PlanarHS(angle, area, polygon; workspace, shift_workspace)
+    PlanarHS(angle, area, cell; workspace)
 
 A two-dimensional half-space satisfying `normal ⋅ x ≤ shift`. Normals are
 stored as immutable `SVector`s, including when constructed from ordinary
 vectors. The three-argument form computes the shift that encloses `area` of
-`polygon`; `normal` is generated from `angle` and is therefore unit length.
+`cell`; `normal` is generated from `angle` and is therefore unit length.
 """
 struct PlanarHS{D, T<:Real, Q<:Quantity} <: HalfSpace{D}
     𝛈::SVector{D, T}
@@ -81,22 +108,11 @@ complement(p::PlanarHS) = PlanarHS(-p.𝛈, -p.shift)
 @inline distance(p::PlanarHS{2}, x::Point) =
     p.𝛈[1] * x.coords.x + p.𝛈[2] * x.coords.y - p.shift
 
-function PlanarHS(θ::T, αvol::Quantity, c::Ngon;
-    workspace::PolygonBuffer=PolygonBuffer(c),
-    shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, length(c.vertices)),
+function PlanarHS(θ::T, αvol::Quantity, c::Cell;
+    workspace::Workspace=Workspace(c),
 ) where {T<:Real}
     𝛈 = angle_to_normal(θ)
-    return PlanarHS{2}(𝛈, shift(c, 𝛈, αvol;
-        workspace=workspace, shift_workspace=shift_workspace))
-end
-
-function PlanarHS(θ::T, αvol::Quantity, c::PolygonBuffer{P};
-    workspace::PolygonBuffer=PolygonBuffer(c),
-    shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, c.nr_verts + 2),
-) where {T<:Real, P<:Point}
-    𝛈 = angle_to_normal(θ)
-    return PlanarHS{2}(𝛈, shift(c, 𝛈, αvol;
-        workspace=workspace, shift_workspace=shift_workspace))
+    return PlanarHS{2}(𝛈, shift(c, 𝛈, αvol; workspace=workspace))
 end
 
 function PlanarHS(v1::Point, v2::Point)
@@ -107,13 +123,13 @@ end
 import Base: intersect
 
 """
-    intersect(polygon, halfspace)
+    intersect(cell, halfspace)
 
-Return the part of a 2D polygon inside `halfspace`, or `nothing` when it is
+Return the part of a 2D cell inside `halfspace`, or `nothing` when it is
 empty. Use `intersect!` with a `PolygonBuffer` when this is a hot path.
 """
-Base.intersect(c::Ngon, p::PlanarHS{2}; kwargs...) =
-    Ngon(Base.intersect!(PolygonBuffer(c), c, p; kwargs...))
+Base.intersect(c::Cell, p::PlanarHS{2}) =
+    Ngon(Base.intersect!(PolygonBuffer(c), c, p))
 
 Ngon(poly::PolygonBuffer) =
     poly.nr_verts < 3 ? nothing : Ngon(poly.vertices[1:poly.nr_verts]...)
@@ -127,19 +143,7 @@ Ngon(poly::PolygonBuffer) =
     return out.nr_verts
 end
 
-function Base.intersect!(out::PolygonBuffer{P}, c::Ngon, p::PlanarHS{2};
-    tol::Real=_coord_tol(eltype(c.vertices)),
-) where {P<:Point}
-    intersect!(out, c.vertices, p; tol=tol)
-end
-
-function Base.intersect!(out::PolygonBuffer{P}, input::PolygonBuffer{P}, p::PlanarHS{2};
-    tol::Real=_coord_tol(P),
-) where {P<:Point}
-    intersect!(out, view(input.vertices, 1:input.nr_verts), p; tol=tol)
-end
-
-function Base.intersect!(out::PolygonBuffer{P}, verts::AbstractVector{P}, p::PlanarHS{2};
+@inline function _intersect_vertices!(out::PolygonBuffer{P}, verts, p::PlanarHS{2};
     tol::Real=_coord_tol(P),
 ) where {P<:Point}
     nr_old_verts = length(verts)
@@ -154,7 +158,8 @@ function Base.intersect!(out::PolygonBuffer{P}, verts::AbstractVector{P}, p::Pla
 
     next_dist = zero(distance(p, verts[1]))
     next_inside = false
-    @inbounds for (index, curr_vert) in enumerate(verts)
+    @inbounds for index in 1:nr_old_verts
+        curr_vert = verts[index]
         next_index = mod1(index + 1, nr_old_verts)
         if index == 1
             curr_dist = distance(p, curr_vert)
@@ -208,8 +213,14 @@ function Base.intersect!(out::PolygonBuffer{P}, verts::AbstractVector{P}, p::Pla
     return out
 end
 
+function Base.intersect!(out::PolygonBuffer{P}, c::Cell, p::PlanarHS{2};
+    tol::Real=_coord_tol(_point_type(c)),
+) where {P<:Point}
+    return _intersect_vertices!(out, _vertices(c), p; tol=tol)
+end
+
 """Copy `from` into `to`, growing `to` as needed."""
-function Base.copy!(to::PolygonBuffer{P}, from::PolygonBuffer{P}) where {P<:Point}
+function Base.copy!(to::PolygonBuffer{P}, from::PolygonBuffer) where {P<:Point}
     to === from && return to
     _ensure_capacity!(to, from.nr_verts)
     to.nr_verts = from.nr_verts
@@ -220,61 +231,56 @@ function Base.copy!(to::PolygonBuffer{P}, from::PolygonBuffer{P}) where {P<:Poin
     return to
 end
 
-"""Copy the vertices of an `Ngon` into `to`, growing it as needed."""
-function Base.copy!(to::PolygonBuffer{P}, from::Ngon) where {P<:Point}
-    _ensure_capacity!(to, length(from.vertices))
-    to.nr_verts = length(from.vertices)
+"""Copy the vertices of a cell into `to`, growing it as needed."""
+function Base.copy!(to::PolygonBuffer{P},
+    from::Union{Ngon, AbstractVector{<:Point}, NTuple{N,<:Point} where N},
+) where {P<:Point}
+    verts = _vertices(from)
+    n = length(verts)
+    _ensure_capacity!(to, n)
+    to.nr_verts = n
     to.interface_index = 0
-    for i in eachindex(from.vertices)
-        @inbounds to.vertices[i] = from.vertices[i]
+    for i in 1:n
+        @inbounds to.vertices[i] = verts[i]
     end
     return to
 end
 
 """
-    intersect!(out, subject, clipper; tol, workspace)
+    intersect!(out, subject, clipper; tol, scratch)
 
 Clip `subject` against the boundary edges of `clipper` and store the result in
 `out`. `clipper` must be a convex polygon given in counter-clockwise order;
-zero-length clip edges are ignored. Reusing `workspace` avoids allocations.
+zero-length clip edges are ignored. Reusing `scratch` avoids allocations.
 """
-function Base.intersect!(out::PolygonBuffer{P}, c1::Ngon, c2::Ngon;
-    tol::Real=_coord_tol(eltype(c1.vertices)),
-    workspace::PolygonBuffer=PolygonBuffer(c1),
-) where {P<:Point}
-    static_c1 = PolygonBuffer(c1)
-    copy!(static_c1, c1)
-    return intersect!(out, static_c1, c2; tol=tol, workspace=workspace)
-end
-
-function Base.intersect!(out::PolygonBuffer{P}, c1::PolygonBuffer{P}, c2::Ngon;
-    tol::Real=_coord_tol(P),
-    workspace::PolygonBuffer=PolygonBuffer(c2),
-) where {P<:Point}
-    copy!(workspace, c1)
-    for (index, curr_vert) in enumerate(c2.vertices)
-        next_vert = c2.vertices[mod1(index + 1, length(c2.vertices))]
+function Base.intersect!(out::PolygonBuffer, subject::Cell, clipper::Cell;
+    tol::Real=_coord_tol(_point_type(subject)),
+    scratch::PolygonBuffer=PolygonBuffer(subject),
+)
+    copy!(scratch, subject)
+    clipper_vertices = _vertices(clipper)
+    n = length(clipper_vertices)
+    for index in 1:n
+        curr_vert = clipper_vertices[index]
+        next_vert = clipper_vertices[mod1(index + 1, n)]
         curr_vert == next_vert && continue
-        intersect!(out, workspace, PlanarHS(curr_vert, next_vert); tol=tol)
-        index < length(c2.vertices) && copy!(workspace, out)
+        intersect!(out, scratch, PlanarHS(curr_vert, next_vert); tol=tol)
+        index < n && copy!(scratch, out)
     end
     return out
 end
 
-"""Signed area of a polygon buffer."""
-function smeasure(poly::PolygonBuffer{P}) where {P<:Point}
-    zero_area = _zero_area(P)
-    nverts = poly.nr_verts
+@inline function _smeasure_vertices(verts, nverts, zero_area)
     nverts < 3 && return zero_area
     @inbounds begin
-        x0 = poly.vertices[1].coords.x
-        y0 = poly.vertices[1].coords.y
+        x0 = verts[1].coords.x
+        y0 = verts[1].coords.y
         area = zero(x0 * y0)
-        previous = poly.vertices[nverts]
+        previous = verts[nverts]
         px = previous.coords.x - x0
         py = previous.coords.y - y0
         for index in 1:nverts
-            current = poly.vertices[index]
+            current = verts[index]
             cx = current.coords.x - x0
             cy = current.coords.y - y0
             area += px * cy - py * cx
@@ -285,50 +291,54 @@ function smeasure(poly::PolygonBuffer{P}) where {P<:Point}
 end
 
 """
-    smeasure(halfspace, polygon; workspace)
+    smeasure(cell_or_buffer)
 
-Area of the portion of `polygon` inside `halfspace`. Supply a reusable
-`PolygonBuffer` workspace to avoid allocations in a loop.
+Signed area of a polygon cell or buffer.
 """
-function smeasure(p::PlanarHS{2}, c::Ngon; workspace::PolygonBuffer=PolygonBuffer(c))
-    intersect!(workspace, c, p)
-    return workspace.nr_verts < 3 ?
-        zero(c.vertices[1].coords.x * c.vertices[1].coords.y) : smeasure(workspace)
-end
-
-function smeasure(p::PlanarHS{2}, c::PolygonBuffer;
-    workspace::PolygonBuffer=PolygonBuffer(c),
-)
-    intersect!(workspace, c, p)
-    return workspace.nr_verts < 3 ? zero(smeasure(c)) : smeasure(workspace)
+function smeasure(c::Cell)
+    verts = _vertices(c)
+    return _smeasure_vertices(verts, length(verts), _zero_area(_point_type(c)))
 end
 
 """
-    shift(polygon, normal, area; workspace, shift_workspace)
+    smeasure(halfspace, cell; workspace)
+
+Area of the portion of `cell` inside `halfspace`. Supply a reusable
+`Workspace` to avoid allocations in a loop.
+"""
+@inline function _smeasure_planar(p::PlanarHS{2}, c::Cell, workspace::Workspace)
+    out = workspace.clip
+    intersect!(out, c, p)
+    return out.nr_verts < 3 ? _zero_area(_point_type(c)) : smeasure(out)
+end
+
+function smeasure(p::PlanarHS{2}, c::Cell; workspace::Workspace=Workspace(c))
+    return _smeasure_planar(p, c, workspace)
+end
+
+function smeasure(p::PlanarHS{2}, c::Ngon; workspace::Workspace=Workspace(c))
+    return _smeasure_planar(p, c, workspace)
+end
+
+"""
+    shift(cell, normal, area; workspace)
 
 Find the half-space shift whose clipped signed area is `area`. `area` must lie
-between zero and the polygon's signed area. The default is safe for polygons
-of any size; pass reusable workspaces in repeated calls.
+between zero and the polygon's signed area. The default is safe for cells
+of any size; pass a reusable `Workspace` in repeated calls.
 """
-function shift(c::Ngon, 𝛈::AbstractVector, αvol::Quantity;
-    workspace::PolygonBuffer=PolygonBuffer(c),
-    shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, length(c.vertices)),
+function shift(c::Cell, 𝛈::AbstractVector, αvol::Quantity;
+    workspace::Workspace=Workspace(c),
 )
-    return _shift(c, SVector{2}(𝛈), αvol, workspace, shift_workspace)
+    return _shift(c, SVector{2}(𝛈), αvol, workspace)
 end
 
-function shift(c::PolygonBuffer{P}, 𝛈::AbstractVector, αvol::Quantity;
-    workspace::PolygonBuffer=PolygonBuffer(c),
-    shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, c.nr_verts + 2),
-) where {P<:Point}
-    return _shift(c, SVector{2}(𝛈), αvol, workspace, shift_workspace)
-end
-
-function _shift(c, 𝛈::SVector{2}, αvol::Quantity, workspace::PolygonBuffer,
-    shift_workspace::AbstractVector{<:Real})
-    nverts = c isa Ngon ? length(c.vertices) : c.nr_verts
+function _shift(c::Cell, 𝛈::SVector{2}, αvol::Quantity, workspace::Workspace)
+    verts = _vertices(c)
+    nverts = length(verts)
     nverts > 0 || throw(ArgumentError("cannot find a shift for an empty polygon"))
-    length(shift_workspace) < nverts && resize!(shift_workspace, nverts)
+    offsets = workspace.offsets
+    length(offsets) < nverts && resize!(offsets, nverts)
 
     c_measure = smeasure(c)
     zero_area = zero(c_measure)
@@ -343,28 +353,29 @@ function _shift(c, 𝛈::SVector{2}, αvol::Quantity, workspace::PolygonBuffer,
             "area must lie between zero and the polygon's signed area"))
     end
 
-    verts = c isa Ngon ? c.vertices : view(c.vertices, 1:c.nr_verts)
-    shift_unit = oneunit(𝛈[1] * verts[1].coords.x + 𝛈[2] * verts[1].coords.y)
-    @inbounds for index in eachindex(verts)
+    @inbounds first_vertex = verts[1]
+    shift_unit = oneunit(𝛈[1] * first_vertex.coords.x + 𝛈[2] * first_vertex.coords.y)
+    @inbounds for index in 1:nverts
         vertex = verts[index]
-        shift_workspace[index] = ustrip((𝛈[1] * vertex.coords.x + 𝛈[2] * vertex.coords.y) / shift_unit)
+        offsets[index] = ustrip((𝛈[1] * vertex.coords.x + 𝛈[2] * vertex.coords.y) / shift_unit)
     end
-    sort!(view(shift_workspace, 1:nverts))
+    sort!(view(offsets, 1:nverts))
 
-    (below || αvol == zero_area) && return shift_workspace[1] * shift_unit
-    (above || αvol == c_measure) && return shift_workspace[nverts] * shift_unit
+    (below || αvol == zero_area) && return offsets[1] * shift_unit
+    (above || αvol == c_measure) && return offsets[nverts] * shift_unit
 
-    αerr(shift_value) = smeasure(intersect!(workspace, c,
+    clip = workspace.clip
+    αerr(shift_value) = smeasure(intersect!(clip, c,
         PlanarHS{2}(𝛈, shift_value * shift_unit))) - αvol
 
     αerr_previous = -αvol
     for index in 2:nverts
-        αerr_current = index == nverts ? c_measure - αvol : αerr(shift_workspace[index])
-        αerr_current == zero_area && return shift_workspace[index] * shift_unit
+        αerr_current = index == nverts ? c_measure - αvol : αerr(offsets[index])
+        αerr_current == zero_area && return offsets[index] * shift_unit
 
         if sign(αerr_current) != sign(αerr_previous)
-            shift0 = shift_workspace[index - 1]
-            shift2 = shift_workspace[index]
+            shift0 = offsets[index - 1]
+            shift2 = offsets[index]
             shift1 = (shift0 + shift2) / 2
             h = shift2 - shift1
             h == 0 && continue
@@ -385,12 +396,12 @@ function _shift(c, 𝛈::SVector{2}, αvol::Quantity, workspace::PolygonBuffer,
     error("GeometricVOF.shift: no bracket found — possible numerical degeneracy (area=$αvol)")
 end
 
-function shift_extrema(c::Ngon, 𝛈::AbstractVector)
-    verts = c.vertices
-    first_shift = 𝛈[1] * verts[1].coords.x + 𝛈[2] * verts[1].coords.y
+function shift_extrema(c::Cell, 𝛈::AbstractVector)
+    verts = _vertices(c)
+    first_shift = 𝛈[1] * first(verts).coords.x + 𝛈[2] * first(verts).coords.y
     shift_min = first_shift
     shift_max = first_shift
-    for vertex in @view verts[2:end]
+    for vertex in verts
         value = 𝛈[1] * vertex.coords.x + 𝛈[2] * vertex.coords.y
         value < shift_min && (shift_min = value)
         value > shift_max && (shift_max = value)

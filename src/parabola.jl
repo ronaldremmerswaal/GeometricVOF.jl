@@ -80,10 +80,8 @@ function ParabolicPolygonBuffer(::Type{P}; capacity::Integer=32) where {P<:Point
         _zero_parabola(P), false, _zero_moments(P))
 end
 
-ParabolicPolygonBuffer(c::Ngon; capacity::Integer=max(8, 3 * nvertices(c))) =
-    ParabolicPolygonBuffer(eltype(c.vertices); capacity=capacity)
-ParabolicPolygonBuffer(c::PolygonBuffer; capacity::Integer=max(8, 3 * nvertices(c))) =
-    ParabolicPolygonBuffer(eltype(c.vertices); capacity=capacity)
+ParabolicPolygonBuffer(c::Cell; capacity::Integer=max(8, 3 * length(_vertices(c)))) =
+    ParabolicPolygonBuffer(_point_type(c); capacity=capacity)
 
 """Number of vertices currently stored in `buffer`."""
 nvertices(buffer::ParabolicPolygonBuffer) = buffer.nr_verts
@@ -143,15 +141,26 @@ end
     return area, SVector(moment, moment)
 end
 
-function moments(c::PolygonBuffer{P}) where {P}
-    if c.nr_verts == 0
-        fallback = _zero_moments(P)
-    else
-        x = c.vertices[1].coords.x
-        y = c.vertices[1].coords.y
-        fallback = (zero(x * y), SVector(zero(x^2 * y), zero(x * y^2)))
-    end
-    return _polygon_moments(c.vertices, c.nr_verts, fallback)
+
+
+@inline function _parabolic_area_correction(p::Parabola, v1::Point, v2::Point)
+    dx1 = v1.coords.x - p.origin.coords.x
+    dy1 = v1.coords.y - p.origin.coords.y
+    dx2 = v2.coords.x - p.origin.coords.x
+    dy2 = v2.coords.y - p.origin.coords.y
+    τ1 = -p.𝛈[2] * dx1 + p.𝛈[1] * dy1
+    τ2 = -p.𝛈[2] * dx2 + p.𝛈[1] * dy2
+    Δτ = τ2 - τ1
+    Δτ == zero(Δτ) && return zero(dx1 * dy1)
+
+    η1 = p.𝛈[1] * dx1 + p.𝛈[2] * dy1 - p.shift
+    η2 = p.𝛈[1] * dx2 + p.𝛈[2] * dy2 - p.shift
+    a = (η2 - η1) / Δτ
+    b = (η1 + η2) / 2 - a * (τ1 + τ2) / 2
+    i0 = τ2 - τ1
+    i1 = (τ2^2 - τ1^2) / 2
+    i2 = (τ2^3 - τ1^3) / 3
+    return -p.curvature * i2 / 2 - a * i1 - b * i0
 end
 
 function _parabolic_correction(p::Parabola, v1::Point, v2::Point)
@@ -189,7 +198,7 @@ end
 function moments(poly::ParabolicPolygonBuffer)
     raw_area, raw_moment = _polygon_moments(poly.vertices, poly.nr_verts, poly.original_moments)
     if poly.nr_verts ≥ 2
-        for index in 1:poly.nr_verts
+        @inbounds for index in 1:poly.nr_verts
             poly.parabolic_faces[index] || continue
             Δarea, Δmoment = _parabolic_correction(poly.curve, poly.vertices[index],
                 poly.vertices[mod1(index + 1, poly.nr_verts)])
@@ -202,7 +211,40 @@ function moments(poly::ParabolicPolygonBuffer)
         (raw_area, raw_moment)
 end
 
-smeasure(poly::ParabolicPolygonBuffer) = moments(poly)[1]
+function _parabolic_buffer_area(poly::ParabolicPolygonBuffer)
+    nverts = poly.nr_verts
+    if nverts < 3
+        raw_area = zero(poly.original_moments[1])
+    else
+        verts = poly.vertices
+        @inbounds begin
+            ref_x = verts[1].coords.x
+            ref_y = verts[1].coords.y
+            previous = verts[nverts]
+            px = previous.coords.x - ref_x
+            py = previous.coords.y - ref_y
+            area = zero(px * py)
+            for index in 1:nverts
+                current = verts[index]
+                cx = current.coords.x - ref_x
+                cy = current.coords.y - ref_y
+                area += px * cy - py * cx
+                px, py = cx, cy
+            end
+            raw_area = area / 2
+        end
+    end
+    if nverts ≥ 2
+        @inbounds for index in 1:nverts
+            poly.parabolic_faces[index] || continue
+            raw_area += _parabolic_area_correction(poly.curve, poly.vertices[index],
+                poly.vertices[mod1(index + 1, nverts)])
+        end
+    end
+    return poly.complement ? poly.original_moments[1] - raw_area : raw_area
+end
+
+smeasure(poly::ParabolicPolygonBuffer) = _parabolic_buffer_area(poly)
 
 @inline function _same_point(v1::Point, v2::Point; tol::Real=32eps())
     return abs(ustrip(v1.coords.x - v2.coords.x)) ≤ tol &&
@@ -285,26 +327,28 @@ function _clip_negative_parabola!(out::ParabolicPolygonBuffer, verts, p::Parabol
     out.nr_verts = 0
     nverts == 0 && return out
     all_inside = true
-    for index in 1:nverts
+    @inbounds for index in 1:nverts
         value = distance(p, verts[index])
         all_inside &= value ≤ zero(value)
     end
-    has_root = false
-    for index in 1:nverts
-        v1 = verts[index]
-        v2 = verts[mod1(index + 1, nverts)]
-        _, _, nroots = _edge_roots(p, v1, v2)
-        if nroots > 0
-            has_root = true
-            break
+    if all_inside
+        has_root = false
+        @inbounds for index in 1:nverts
+            v1 = verts[index]
+            v2 = verts[mod1(index + 1, nverts)]
+            _, _, nroots = _edge_roots(p, v1, v2)
+            if nroots > 0
+                has_root = true
+                break
+            end
         end
-    end
-    if all_inside && !has_root
-        for vertex in verts
-            _append_parabolic_vertex!(out, vertex, false)
+        if !has_root
+            for vertex in verts
+                _append_parabolic_vertex!(out, vertex, false)
+            end
+            out.nr_verts > 0 && (out.parabolic_faces[out.nr_verts] = false)
+            return out
         end
-        out.nr_verts > 0 && (out.parabolic_faces[out.nr_verts] = false)
-        return out
     end
 
     # The state of a vertex is the state of the first sub-interval of its
@@ -312,7 +356,7 @@ function _clip_negative_parabola!(out::ParabolicPolygonBuffer, verts, p::Parabol
     # vertices lying on (or within the root-exclusion window of) the curve
     # from being misclassified as outside.
     first_index = 1
-    for index in 1:nverts
+    @inbounds for index in 1:nverts
         v1 = verts[index]
         v2 = verts[mod1(index + 1, nverts)]
         root1, _, nroots = _edge_roots(p, v1, v2)
@@ -325,14 +369,14 @@ function _clip_negative_parabola!(out::ParabolicPolygonBuffer, verts, p::Parabol
     end
 
     previous_index = mod1(first_index - 1, nverts)
-    pv1, pv2 = verts[previous_index], verts[first_index]
+    @inbounds pv1, pv2 = verts[previous_index], verts[first_index]
     proot1, proot2, pnroots = _edge_roots(p, pv1, pv2)
     previous_s = pnroots == 0 ? 0.5 :
         (pnroots == 1 ? (proot1 + 1.0) / 2 : (proot2 + 1.0) / 2)
     previous_inside = _edge_subinterval_inside(p, pv1, pv2, previous_s)
 
     first_is_entry = false
-    for offset in 0:nverts-1
+    @inbounds for offset in 0:nverts-1
         index = mod1(first_index + offset, nverts)
         next_index = mod1(index + 1, nverts)
         v1, v2 = verts[index], verts[next_index]
@@ -375,59 +419,49 @@ faces are arcs, so `smeasure(out)` and `moments(out)` are exact up to floating
 point round-off.  The implementation clips the complement for positive
 curvature, where the retained side can otherwise be non-convex.
 """
-function Base.intersect!(out::ParabolicPolygonBuffer, c::Ngon, p::Parabola)
+function Base.intersect!(out::ParabolicPolygonBuffer, c::Cell, p::Parabola)
     p = convert(typeof(out.curve), p)
     out.original_moments = moments(c)
     out.curve = p
     out.complement = p.curvature > zero(p.curvature)
     pwork = out.complement ? complement(p) : p
     out.curve = pwork
-    return _clip_negative_parabola!(out, c.vertices, pwork)
+    return _clip_negative_parabola!(out, _vertices(c), pwork)
 end
 
-function Base.intersect!(out::ParabolicPolygonBuffer, c::PolygonBuffer, p::Parabola)
-    p = convert(typeof(out.curve), p)
-    out.original_moments = moments(c)
-    out.curve = p
-    out.complement = p.curvature > zero(p.curvature)
-    pwork = out.complement ? complement(p) : p
-    out.curve = pwork
-    return _clip_negative_parabola!(out, view(c.vertices, 1:c.nr_verts), pwork)
-end
-
-function Base.intersect(c::Ngon, p::Parabola)
+function Base.intersect(c::Cell, p::Parabola)
     out = ParabolicPolygonBuffer(c)
     return intersect!(out, c, p)
 end
 
-function smeasure(p::Parabola, c::Ngon;
-    workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing)
-    out = isnothing(workspace) ? ParabolicPolygonBuffer(c) : workspace
+@inline function _smeasure_parabola(p::Parabola, c::Cell, workspace::Workspace)
+    out = workspace.parabolic
     intersect!(out, c, p)
     return smeasure(out)
 end
 
-function smeasure(p::Parabola, c::PolygonBuffer;
-    workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing)
-    out = isnothing(workspace) ? ParabolicPolygonBuffer(c) : workspace
-    intersect!(out, c, p)
-    return smeasure(out)
+function smeasure(p::Parabola, c::Cell; workspace::Workspace=Workspace(c))
+    return _smeasure_parabola(p, c, workspace)
 end
 
-function moments(p::Union{PlanarHS{2},Parabola}, c::Ngon;
-    workspace=nothing)
+function smeasure(p::Parabola, c::Ngon; workspace::Workspace=Workspace(c))
+    return _smeasure_parabola(p, c, workspace)
+end
+
+function moments(p::Union{PlanarHS{2},Parabola}, c::Cell;
+    workspace::Workspace=Workspace(c))
     if p isa PlanarHS
-        out = isnothing(workspace) ? PolygonBuffer(c) : workspace
+        out = workspace.clip
         intersect!(out, c, p)
         return moments(out)
     end
-    out = isnothing(workspace) ? ParabolicPolygonBuffer(c) : workspace
+    out = workspace.parabolic
     intersect!(out, c, p)
     return moments(out)
 end
 
-function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
-    origin::Point, target_area::Quantity; workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing,
+function _parabolic_shift(c::Cell, 𝛈::SVector{2}, curvature::Quantity,
+    origin::Point, target_area::Quantity; workspace::Workspace=Workspace(c),
     iterations::Integer=56)
     total_area = smeasure(c)
     lo = zero(total_area)
@@ -441,11 +475,12 @@ function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
             "area must lie between zero and the polygon's signed area"))
         target_area = total_area
     end
-    τmax = zero(c.vertices[1].coords.x - origin.coords.x)
-    ηmin = 𝛈[1] * (c.vertices[1].coords.x - origin.coords.x) +
-           𝛈[2] * (c.vertices[1].coords.y - origin.coords.y)
+    verts = _vertices(c)
+    τmax = zero(first(verts).coords.x - origin.coords.x)
+    ηmin = 𝛈[1] * (first(verts).coords.x - origin.coords.x) +
+           𝛈[2] * (first(verts).coords.y - origin.coords.y)
     ηmax = ηmin
-    for vertex in c.vertices
+    for vertex in verts
         dx, dy = vertex.coords.x - origin.coords.x, vertex.coords.y - origin.coords.y
         τ = -𝛈[2] * dx + 𝛈[1] * dy
         η = 𝛈[1] * dx + 𝛈[2] * dy
@@ -457,12 +492,13 @@ function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
     lower, upper = ηmin - padding, ηmax + padding
     target_area == zero(target_area) && return lower
     target_area == total_area && return upper
+    out = workspace.parabolic
     p = Parabola(𝛈, lower, curvature, origin)
-    out = isnothing(workspace) ? ParabolicPolygonBuffer(c) : workspace
     for _ in 1:iterations
         middle = (lower + upper) / 2
         p = Parabola(𝛈, middle, curvature, origin)
-        area = smeasure(p, c; workspace=out)
+        intersect!(out, c, p)
+        area = smeasure(out)
         if area < target_area
             lower = middle
         else
@@ -472,8 +508,8 @@ function _parabolic_shift(c::Ngon, 𝛈::SVector{2}, curvature::Quantity,
     return (lower + upper) / 2
 end
 
-function _parabola_with_area(θ::Real, curvature::Quantity, area::Quantity, c::Ngon,
-    origin::Point; workspace::Union{Nothing,ParabolicPolygonBuffer}=nothing)
+function _parabola_with_area(θ::Real, curvature::Quantity, area::Quantity, c::Cell,
+    origin::Point; workspace::Workspace=Workspace(c))
     𝛈 = angle_to_normal(θ)
     shift = _parabolic_shift(c, 𝛈, curvature, origin, area; workspace=workspace)
     return Parabola(𝛈, shift, curvature, origin)

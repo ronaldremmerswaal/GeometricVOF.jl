@@ -9,7 +9,7 @@ using Optim
 using Unitful
 using StaticArrays
 
-export PlanarHS, Parabola, PolygonBuffer, ParabolicPolygonBuffer, nvertices
+export PlanarHS, Parabola, PolygonBuffer, ParabolicPolygonBuffer, Workspace, nvertices
 export measure, intersect, intersect!, complement, shift, lvira, distance, donating_region,
     smeasure, moments, symmetric_difference, normal, normal!, tangent, tangent!, sorted_unique_approx, donating_region!,
     mof, pmof, plvira, prost
