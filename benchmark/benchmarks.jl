@@ -36,6 +36,11 @@ const QUAD_WORKSPACE = Workspace(QUAD)
 const SHIFT_WORKSPACE = Workspace(QUAD)
 const SHIFT_NORMAL = SVector(cos(0.61), sin(0.61))
 const SHIFT_AREA = 0.37u"m^2"
+const PARABOLA_SHIFT_CELL = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+const PARABOLA_SHIFT_ORIGIN = Point(0.5, 0.5)
+const PARABOLA_SHIFT_CURVATURE = 2.0u"m^-1"
+const PARABOLA_SHIFT_AREA = 0.37u"m^2"
+const PARABOLA_SHIFT_WORKSPACE = Workspace(PARABOLA_SHIFT_CELL)
 const CURVED_LEVELSET = (x, y) -> y - (0.35u"m" + 0.15 * (x / u"m")^2 * u"m")
 const BOOL_LEVELSET = (x, y) -> y ≤ (0.35u"m" + 0.15 * (x / u"m")^2 * u"m")
 const LEVELSET_WORKSPACE = Workspace(QUAD)
@@ -112,6 +117,11 @@ SUITE["area"]["parabola"] = @benchmarkable smeasure($PARABOLA, $QUAD; workspace=
 SUITE["moments"]["parabola"] = @benchmarkable moments($PARABOLA, $QUAD; workspace=$PARABOLA_WORKSPACE)
 SUITE["shift"]["workspace"] = @benchmarkable shift(
     $QUAD, $SHIFT_NORMAL, $SHIFT_AREA; workspace=$SHIFT_WORKSPACE,
+)
+SUITE["shift"]["parabola"] = @benchmarkable GeometricVOF._parabolic_shift(
+    $PARABOLA_SHIFT_CELL, $SHIFT_NORMAL, $PARABOLA_SHIFT_CURVATURE,
+    $PARABOLA_SHIFT_ORIGIN, $PARABOLA_SHIFT_AREA;
+    workspace=$PARABOLA_SHIFT_WORKSPACE,
 )
 SUITE["reconstruction"]["lvira"] = @benchmarkable lvira(
     $RECONSTRUCTION.initial,

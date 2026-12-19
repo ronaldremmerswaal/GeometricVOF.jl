@@ -12,12 +12,16 @@ function brent_min(f_and_df::F, x0::Real; xatol::Real=√(eps(typeof(x0))), xrto
     while df * df_prev > 0 && it < maxiters
         x_prev, df_prev = x, df
         step = - 2f / df
-
+        if abs(step) ≤ xatol
+            return x + step
+        end
         if abs(step) > step_max
             step = sign(step) * step_max
         end
 
-        x += step
+        x_next = x + step
+        x_next == x && return x
+        x = x_next
 
         f, df = f_and_df(x)
 

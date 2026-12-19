@@ -146,3 +146,146 @@ end
     x = GeometricVOF.brent_min(f_and_df, 1.0; maxiters=2, xatol=1e-10)
     @test isapprox(x, 0.0; atol=1e-10)
 end
+
+
+function _lvira_evaluation_count(θ0, ref_vol, αs, c, workspace)
+    count = Ref(0)
+    wrapped_costfun(θ::Real) = begin
+        count[] += 1
+        GeometricVOF._lvira_costfun(
+            PlanarHS(θ, ref_vol, c; workspace=workspace), αs, workspace, c)
+    end
+    GeometricVOF.brent_min(wrapped_costfun, θ0; xatol=1e-8, maxiters=25,
+        step_max=0.5)
+    return count[]
+end
+
+@testset "lvira stops promptly on exact straight interfaces" begin
+    mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+    cells = collect(mesh)
+    central = cells[5]
+    areas = smeasure.(cells)
+    workspace = Workspace(central)
+    rng = Random.Xoshiro(23)
+    for _ in 1:200
+        θ = 2π * rand(rng)
+        normal = SVector(cos(θ), sin(θ))
+        shift_min, shift_max = GeometricVOF.shift_extrema(central, normal)
+        shift_ref = shift_min + (0.1 + 0.8rand(rng)) * (shift_max - shift_min)
+        truth = PlanarHS(normal, shift_ref)
+        fractions = [smeasure(truth, cell) / smeasure(cell) for cell in cells]
+        α = fractions[5]
+        f(i, j) = fractions[(j + 1) * 3 + (i + 1) + 1]
+        n1 = (f(-1, 0) - f(1, 0)) / 4
+        n2 = (f(0, -1) - f(0, 1)) / 4
+        θ0 = atan(n2, n1)
+        p0 = PlanarHS(SVector(cos(θ0), sin(θ0)), 0u"m")
+        ref_vol = α * smeasure(central)
+        GeometricVOF._gather_stencil!(workspace, cells, areas)
+        evaluations = _lvira_evaluation_count(θ0, ref_vol, fractions,
+            central, workspace)
+        @test evaluations ≤ 12
+        reconstructed = lvira(p0, α, central, fractions, cells;
+            areas=areas, xatol=1e-8, maxiters=25, step_max=0.5,
+            workspace=workspace)
+        @test abs(ustrip(reconstructed.shift - truth.shift)) ≤ 1e-8
+        @test abs(reconstructed.𝛈[1] * truth.𝛈[1] +
+            reconstructed.𝛈[2] * truth.𝛈[2] - 1) ≤ 1e-8
+    end
+end
+
+@testset "brent_min does not stop at a maximum" begin
+    x = GeometricVOF.brent_min(x -> (1 + cos(x), -sin(x)), 1e-15;
+        step_max=0.5)
+    @test isapprox(x, π; atol=1e-6)
+    @test cos(x) < 0
+end
+
+@testset "lvira recovers normal from opposite initial guess" begin
+    mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+    truth = PlanarHS(SVector(1.0, 0.0), 0u"m")
+    fractions = [smeasure(truth, c) / smeasure(c) for c in mesh]
+    initial = PlanarHS(SVector(-1.0, 0.0), 0u"m")
+    reconstructed = lvira(initial, fractions[5], mesh[5], fractions,
+        view(mesh, 1:9))
+    @test isapprox(reconstructed.𝛈, SVector(1.0, 0.0); atol=1e-8)
+    @test abs(ustrip(reconstructed.shift)) ≤ 1e-8
+end
+
+@testset "brent_min stopping rules" begin
+    count = Ref(0)
+    x = GeometricVOF.brent_min(x -> (count[] += 1; (x^2, 2x)), 0.0;
+        maxiters=5)
+    @test x == 0.0
+    @test count[] == 1
+    @test GeometricVOF.brent_min(x -> (1.0, 0.0), 3; xatol=1e-8,
+        step_max=1.0, maxiters=5) === 3
+
+    count[] = 0
+    x = GeometricVOF.brent_min(
+        x -> (count[] += 1; ((x - 0.3)^2, 2 * (x - 0.3))),
+        0.3 + 1e-12; xatol=1e-6, maxiters=5)
+    @test isapprox(x, 0.3; atol=1e-12)
+    @test count[] == 1
+
+    count[] = 0
+    x = GeometricVOF.brent_min(
+        x -> (count[] += 1; (1.0, 2.0)),
+        1e16; xatol=1e-6, maxiters=5)
+    @test x == 1e16
+    @test count[] == 1
+
+    x = @test_logs (:warn, r"failed to find a bracket") GeometricVOF.brent_min(
+        x -> (x^2, 2x), 1.0; xatol=1e-10, maxiters=2, step_max=0.1)
+    @test isapprox(x, 0.9; atol=1e-12)
+end
+
+@testset "lvira handles a central clip without an interface face" begin
+    central = Triangle(Point(0.1875u"m", 0.5u"m"),
+        Point(0.25u"m", 0.5625u"m"),
+        Point(0.1875u"m", 0.5625u"m"))
+    h = 1 / 16
+    central_vertices = [p for p in Meshes.vertices(central)]
+    offsets = ((0.0, 0.0), (-h, 0.0), (h, 0.0), (0.0, -h), (0.0, h),
+        (-h, -h), (-h, h), (h, -h), (h, h))
+    cells = [Triangle((Point(v.coords.x + dx * u"m",
+                    v.coords.y + dy * u"m") for v in central_vertices)...)
+        for (dx, dy) in offsets]
+    fractions = fill(0.5, length(cells))
+    initial = PlanarHS(SVector(0.7071067811865478,
+        0.7071067811865472), 0u"m")
+    reconstructed = lvira(initial, 0.5, central, fractions, cells)
+    @test reconstructed isa PlanarHS
+    @test isapprox(smeasure(reconstructed, central),
+        0.5 * smeasure(central); rtol=100eps())
+
+    initial_workspace = Workspace(central)
+    initial_plane = PlanarHS(GeometricVOF.normal_to_angle(initial.𝛈),
+        0.5 * smeasure(central), central; workspace=initial_workspace)
+    @test isapprox(smeasure(initial_plane, central),
+        0.5 * smeasure(central); rtol=100eps())
+    initial_clip = initial_workspace.clip
+    intersect!(initial_clip, central, initial_plane)
+    @test initial_clip.interface_index > 0
+
+    workspace = Workspace(central)
+    areas = smeasure.(cells)
+    GeometricVOF._gather_stencil!(workspace, cells, areas)
+    η = SVector(cos(π / 4), sin(π / 4))
+    shift = 0.6u"m"
+    p = PlanarHS(η, shift)
+    clip = workspace.clip
+    intersect!(clip, central, p)
+    @test clip.interface_index == 0
+    cost, derivative = GeometricVOF._lvira_costfun(p, fractions, workspace,
+        central)
+    @test isfinite(cost) && isfinite(derivative)
+    δθ = 1e-6
+    plus = PlanarHS(GeometricVOF.angle_to_normal(π / 4 + δθ), shift)
+    minus = PlanarHS(GeometricVOF.angle_to_normal(π / 4 - δθ), shift)
+    finite_difference = (first(GeometricVOF._lvira_costfun(plus, fractions,
+            workspace, central)) -
+        first(GeometricVOF._lvira_costfun(minus, fractions, workspace,
+            central))) / (2δθ)
+    @test isapprox(derivative, finite_difference; rtol=1e-5, atol=1e-8)
+end

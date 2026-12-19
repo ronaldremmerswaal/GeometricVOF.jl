@@ -100,13 +100,17 @@ function _lvira_costfun(p::PlanarHS{2}, αs, workspace::Workspace, c_central::Ce
 
     intersect!(clip, c_central, p)
 
-    # Centroid of the central interface edge — computed inline to avoid Segment/centroid allocs
-    ci1 = clip.vertices[clip.interface_index]
-    ci2 = clip.vertices[mod1(clip.interface_index + 1, clip.nr_verts)]
     tangent = SVector(-p.𝛈[2], p.𝛈[1])
-
-    dshift = tangent[1] * (ci1.coords.x + ci2.coords.x) / 2 +
-             tangent[2] * (ci1.coords.y + ci2.coords.y) / 2  # tangent ⋅ centroid(c_iface)
+    if clip.interface_index > 0
+        # Centroid of the central interface edge — computed inline to avoid Segment/centroid allocs
+        ci1 = clip.vertices[clip.interface_index]
+        ci2 = clip.vertices[mod1(clip.interface_index + 1, clip.nr_verts)]
+        dshift = tangent[1] * (ci1.coords.x + ci2.coords.x) / 2 +
+                 tangent[2] * (ci1.coords.y + ci2.coords.y) / 2  # tangent ⋅ centroid(c_iface)
+    else
+        # A clip without an interface face does not determine the shift derivative.
+        dshift = zero(tangent[1] * p.shift)
+    end
 
     stencil_vertices = workspace.stencil_vertices
     offsets = workspace.stencil_offsets
@@ -291,18 +295,22 @@ function pmof(p0::PlanarHS{2}, α::Real, first_moment, curvature::Quantity, c::C
     moment_scale = cell_area * sqrt(cell_area)
     θ0 = normal_to_angle(p0.𝛈)
     out = workspace.parabolic
+    cache = _reset_parabolic_shift_cache!(workspace).parabolic_shift
     cost_and_derivative(θ) = begin
-        p = _parabola_with_area(θ, curvature, target_area, c, origin; workspace=workspace)
+        p = _parabola_with_area(θ, curvature, target_area, c, origin,
+            _cached_shift_guess(cache), workspace)
         intersect!(out, c, p)
         _, reconstructed_moment = moments(out)
         difference = (reconstructed_moment - first_moment) / moment_scale
         dshift_angle, _ = _parabolic_shift_derivatives(out)
         derivative = _parabolic_first_moment_angle_derivative(out, dshift_angle) / moment_scale
+        _set_parabolic_shift_cache!(workspace, p.shift)
         return sum(abs2, difference), 2 * dot(difference, derivative)
     end
     θ = brent_min(cost_and_derivative, θ0;
         xatol=xatol, maxiters=maxiters, step_max=step_max)
-    return _parabola_with_area(θ, curvature, target_area, c, origin; workspace=workspace)
+    return _parabola_with_area(θ, curvature, target_area, c, origin,
+        _cached_shift_guess(cache), workspace)
 end
 
 function _parabolic_lvira_costfun(p::Parabola, fractions, central::Cell,
@@ -359,14 +367,18 @@ function plvira(p0::PlanarHS{2}, α::Real, curvature::Quantity, c::Cell,
     _gather_stencil!(workspace, cs, areas)
     target_area = α * smeasure(c)
     θ0 = normal_to_angle(p0.𝛈)
+    cache = _reset_parabolic_shift_cache!(workspace).parabolic_shift
     cost_and_derivative(θ) = begin
-        p = _parabola_with_area(θ, curvature, target_area, c, origin; workspace=workspace)
+        p = _parabola_with_area(θ, curvature, target_area, c, origin,
+            _cached_shift_guess(cache), workspace)
         cost, derivative, _ = _parabolic_lvira_costfun(p, αs, c, workspace)
+        _set_parabolic_shift_cache!(workspace, p.shift)
         return cost, derivative
     end
     θ = brent_min(cost_and_derivative, θ0;
         xatol=xatol, maxiters=maxiters, step_max=step_max)
-    return _parabola_with_area(θ, curvature, target_area, c, origin; workspace=workspace)
+    return _parabola_with_area(θ, curvature, target_area, c, origin,
+        _cached_shift_guess(cache), workspace)
 end
 
 """
@@ -377,9 +389,10 @@ end
 Full quadratic (`Q²`) parabolic reconstruction in `cell` from a central volume
 fraction strictly between 0 and 1 and neighbor fractions over
 `neighbor_cells`. PROST jointly searches the normal and curvature minimizing
-the LVIRA volume mismatch with Optim.jl's bounded L-BFGS using the analytic
-cost gradient; `using Optim` must be run first (otherwise this function throws
-an `ArgumentError`). `curvature_bounds` are physical inverse-length bounds
+the LVIRA volume mismatch; it first runs unconstrained L-BFGS and falls back to
+bounded L-BFGS when that run does not converge or its curvature lies outside
+`curvature_bounds`; `using
+Optim` must be run first (otherwise this function throws an `ArgumentError`). `curvature_bounds` are physical inverse-length bounds
 (default `±8/√A` with `A = smeasure(cell)`); `areas` are neighbor cell areas
 computed into the workspace when `nothing`; `origin` defaults to the cell
 centroid; `maxiters` limits Optim iterations and `workspace::Workspace` is
