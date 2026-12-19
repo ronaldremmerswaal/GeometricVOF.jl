@@ -111,14 +111,14 @@
     @test prost_curve isa Parabola
     @test isapprox(smeasure(prost_curve, central) / smeasure(central), fractions[5]; rtol=100eps())
 end
-function _parabola_bf_square(θ, κ, s, N)
+function _parabola_bf_square(θ, κ, s, N, x0=-0.5, y0=-0.5)
     n1, n2 = cos(θ), sin(θ)
     t1, t2 = -n2, n1
     count = 0
     @inbounds for j in 1:N
-        y = (j - 0.5) / N - 0.5
+        y = y0 + (j - 0.5) / N
         for i in 1:N
-            x = (i - 0.5) / N - 0.5
+            x = x0 + (i - 0.5) / N
             τ = t1 * x + t2 * y
             if n1 * x + n2 * y - s + κ * τ^2 / 2 ≤ 0
                 count += 1
@@ -156,6 +156,47 @@ function _parabola_bf_hexagon(θ, κ, s, vertices, N)
     return count / (N * N)
 end
 
+function _parabola_bf_polygon(θ, κ, s, vertices, N)
+    n1, n2 = cos(θ), sin(θ)
+    t1, t2 = -n2, n1
+    xmin = xmax = vertices[1][1]
+    ymin = ymax = vertices[1][2]
+    for vertex in vertices
+        xmin = min(xmin, vertex[1])
+        xmax = max(xmax, vertex[1])
+        ymin = min(ymin, vertex[2])
+        ymax = max(ymax, vertex[2])
+    end
+    h = max(xmax - xmin, ymax - ymin) / N
+    nx = max(1, ceil(Int, (xmax - xmin) / h))
+    ny = max(1, ceil(Int, (ymax - ymin) / h))
+    dx = (xmax - xmin) / nx
+    dy = (ymax - ymin) / ny
+    nv = length(vertices)
+    count = 0
+    @inbounds for j in 1:ny
+        y = ymin + (j - 0.5) * dy
+        for i in 1:nx
+            x = xmin + (i - 0.5) * dx
+            inside_poly = true
+            for k in 1:nv
+                x1, y1 = vertices[k]
+                x2, y2 = vertices[mod1(k + 1, nv)]
+                if (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1) < 0
+                    inside_poly = false
+                    break
+                end
+            end
+            inside_poly || continue
+            τ = t1 * x + t2 * y
+            if n1 * x + n2 * y - s + κ * τ^2 / 2 ≤ 0
+                count += 1
+            end
+        end
+    end
+    return count / (nx * ny) * (xmax - xmin) * (ymax - ymin)
+end
+
 @testset "parabolic clipping matches brute force" begin
     cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
     origin = Point(0.5, 0.5)
@@ -191,6 +232,92 @@ end
         p = Parabola(SVector(cos(θ), sin(θ)), s * u"m", κ * u"m^-1", origin)
         reference = _parabola_bf_hexagon(θ, κ, s, hex_vertices, N)
         @test abs(ustrip(smeasure(p, hexagon)) - reference) ≤ 2e-3
+    end
+end
+
+@testset "parabolic clipping with vertices on the curve" begin
+    cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+
+    # Audit reproducers: roots at the vertex (1, 1) used to lose an arc.
+    for (θ, κ) in ((6.2125, -13.49), (2.3585, 13.0))
+        p = Parabola(SVector(cos(θ), sin(θ)), 0.0u"m", κ * u"m^-1",
+            Point(1.0, 1.0))
+        reference = _parabola_bf_square(θ, κ, 0.0, 400, -1.0, -1.0)
+        @test abs(ustrip(smeasure(p, cell)) - reference) ≤ 2e-3
+    end
+
+    hex_vertices = [(0.5 + 0.5 * cos(2π * k / 6), 0.5 + 0.5 * sin(2π * k / 6))
+        for k in 0:5]
+    shapes = (
+        (cell, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+        (Triangle((0, 0), (1, 0), (0, 1)),
+            [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)]),
+        (Ngon(hex_vertices...), hex_vertices),
+        (Quadrangle((0, 0), (1, 0), (1, 0.1), (0, 0.1)),
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 0.1), (0.0, 0.1)]),
+    )
+    rng = Random.Xoshiro(4)
+    N = 700
+    for (shape, vertices) in shapes
+        cell_area = ustrip(smeasure(shape))
+        for _ in 1:250
+            ox, oy = vertices[rand(rng, 1:length(vertices))]
+            relative = [(x - ox, y - oy) for (x, y) in vertices]
+            θ = 2π * rand(rng)
+            κ = 20 * (2rand(rng) - 1)
+            p = Parabola(SVector(cos(θ), sin(θ)), 0.0u"m", κ * u"m^-1",
+                Point(ox, oy))
+            fraction = _parabola_bf_polygon(θ, κ, 0.0, relative, N) / cell_area
+            @test abs(ustrip(smeasure(p, shape)) - fraction * cell_area) ≤
+                3e-3 * cell_area
+        end
+    end
+end
+
+@testset "parabolic clipping of triangles uses 3n capacity" begin
+    triangle = Triangle((0, 0), (1, 0), (0, 1))
+    cell_area = ustrip(smeasure(triangle))
+
+    # Audit reproducer: needs 9 vertices, above the old default capacity 8.
+    θ, κ, s = 0.2901, -18.5, -0.464
+    origin = (0.460, 0.175)
+    p = Parabola(SVector(cos(θ), sin(θ)), s * u"m", κ * u"m^-1",
+        Point(origin...))
+    relative = [(x - origin[1], y - origin[2])
+        for (x, y) in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))]
+    reference = _parabola_bf_polygon(θ, κ, s, relative, 700)
+    @test abs(ustrip(smeasure(p, triangle)) - reference) ≤ 2e-3 * cell_area
+
+    rng = Random.Xoshiro(1)
+    max_vertices = 0
+    for _ in 1:2000
+        θ = 2π * rand(rng)
+        κ = 20 * (2rand(rng) - 1)
+        s = 1.5 * (2rand(rng) - 1)
+        ox, oy = rand(rng), rand(rng)
+        p = Parabola(SVector(cos(θ), sin(θ)), s * u"m", κ * u"m^-1",
+            Point(ox, oy))
+        out = intersect(triangle, p)
+        @test smeasure(out) isa Quantity
+        max_vertices = max(max_vertices, out.nr_verts)
+    end
+    @test max_vertices ≥ 9
+end
+
+@testset "empty StaticNgon moments type" begin
+    metre_cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+    cm_cell = Quadrangle((0u"cm", 0u"cm"), (100u"cm", 0u"cm"),
+        (100u"cm", 100u"cm"), (0u"cm", 100u"cm"))
+    for (cell, area_unit) in ((metre_cell, u"m^2"), (cm_cell, u"cm^2"))
+        empty = StaticNgon(cell)
+        filled = StaticNgon(cell)
+        GeometricVOF.copy!(filled, cell)
+        empty_moments = @inferred moments(empty)
+        filled_moments = @inferred moments(filled)
+        @test typeof(empty_moments) == typeof(filled_moments)
+        @test empty_moments[1] == zero(filled_moments[1])
+        @test empty_moments[2] == zero(filled_moments[2])
+        @test unit(empty_moments[1]) == area_unit
     end
 end
 

@@ -206,7 +206,7 @@ function _parabolic_workspace(c::Ngon, p::Parabola, cs=())
     for neighbor in cs
         nvertices = max(nvertices, length(neighbor.vertices))
     end
-    return StaticParabolicNgon(c, p, max(8, 2nvertices + 2))
+    return StaticParabolicNgon(c, p, max(8, 3nvertices))
 end
 
 """
