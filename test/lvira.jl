@@ -21,7 +21,11 @@
         localcmeasures = [smeasure(c) for c ∈ localmesh]
         localαs = view(αs, i-1:i+1, j-1:j+1)
 
-        f_df(θ::Real) = GeometricVOF.lvira_costfun(PlanarHS(θ, ref_vol, c), localmesh, localαs, localcmeasures, c)
+        lvira_workspace = Workspace(c)
+        GeometricVOF._gather_stencil!(lvira_workspace, localmesh, localcmeasures)
+        f_df(θ::Real) = GeometricVOF._lvira_costfun(
+            PlanarHS(θ, ref_vol, c; workspace=lvira_workspace),
+            localαs, lvira_workspace, c)
         f(θ::Real) = f_df(θ)[1]
         df(θ::Real) = f_df(θ)[2]
         dh = 1E-6
@@ -102,8 +106,9 @@ end
 
     αs = copy(clipped)
     αs[excluded[1]] = 0.5
-    err, _ = GeometricVOF.lvira_costfun(p, cs, αs, cmeasures, c_central;
-        workspace=StaticNgon(c_central))
+    lvira_workspace = Workspace(c_central)
+    GeometricVOF._gather_stencil!(lvira_workspace, cs, cmeasures)
+    err, _ = GeometricVOF._lvira_costfun(p, αs, lvira_workspace, c_central)
     ω(α) = 1 / (α * (1 - α) + 1e-2)
     hand = sum(ω(αs[i]) * ((i in excluded ? 0.0 : clipped[i]) - αs[i])^2
         for i in eachindex(cs))
@@ -120,13 +125,14 @@ end
     ref_vol = 0.5 * smeasure(c_central)
     N = 4000
     Δθ = 2π / N
-    ws = StaticNgon(c_central)
+    ws = Workspace(c_central)
+    GeometricVOF._gather_stencil!(ws, cs, cmeasures)
     costs = Vector{Float64}(undef, N)
     for k in 0:N-1
         θ = k * Δθ
         p = PlanarHS(θ, ref_vol, c_central; workspace=ws)
-        costs[k + 1] = first(GeometricVOF.lvira_costfun(
-            p, cs, αs, cmeasures, c_central; workspace=ws))
+        costs[k + 1] = first(GeometricVOF._lvira_costfun(
+            p, αs, ws, c_central))
     end
     maxjump = maximum(abs(costs[mod1(k + 1, N)] - costs[k]) for k in 1:N)
     # Observed adjacent-angle slope is ~5.7; the old skipped-cell jump is

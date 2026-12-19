@@ -6,6 +6,7 @@
 using BenchmarkTools
 using GeometricVOF
 using Meshes
+using Optim
 using StaticArrays
 using Unitful
 
@@ -18,38 +19,45 @@ function reconstruction_fixture()
     central = mesh[central_index]
     initial = PlanarHS(SVector(cos(1.2), sin(1.2)), 0u"m")
     cells = view(mesh, 1:9)
+    cell_vector = collect(mesh)
     cell_areas = smeasure.(cells)
-    workspace = StaticNgon(central)
-    shifts = MVector{32, Float64}(undef)
+    workspace = Workspace(central)
+    workspace_subdomain = Workspace(central)
 
-    return (; mesh, central, cells, fractions, initial, cell_areas, workspace, shifts)
+    return (; mesh, central, cells, cell_vector, fractions, initial, cell_areas,
+        workspace, workspace_subdomain)
 end
 
 const QUAD = Quadrangle((-0.1, -0.1), (0.9, -0.1), (0.9, 0.9), (-0.1, 0.9))
 const HALFSPACE = PlanarHS(SVector(cos(0.61), sin(0.61)), 0.42u"m")
-const CLIP_OUTPUT = StaticNgon(QUAD)
-const CLIP_WORKSPACE = StaticNgon(QUAD)
-const SHIFT_WORKSPACE = StaticNgon(QUAD)
-const SHIFT_SCRATCH = MVector{32, Float64}(undef)
+const CLIP_OUTPUT = PolygonBuffer(QUAD)
+const CLIP_SCRATCH = PolygonBuffer(QUAD)
+const QUAD_WORKSPACE = Workspace(QUAD)
+const SHIFT_WORKSPACE = Workspace(QUAD)
 const SHIFT_NORMAL = SVector(cos(0.61), sin(0.61))
 const SHIFT_AREA = 0.37u"m^2"
 const CURVED_LEVELSET = (x, y) -> y - (0.35u"m" + 0.15 * (x / u"m")^2 * u"m")
+const BOOL_LEVELSET = (x, y) -> y ≤ (0.35u"m" + 0.15 * (x / u"m")^2 * u"m")
+const LEVELSET_WORKSPACE = Workspace(QUAD)
 const RECONSTRUCTION = reconstruction_fixture()
 const PARABOLA_ORIGIN = Point(0u"m", 0u"m")
 const PARABOLA = Parabola(SVector(0.0, 1.0), 0.4u"m", -0.4u"m^-1", PARABOLA_ORIGIN)
-const PARABOLA_OUTPUT = StaticParabolicNgon(QUAD, PARABOLA)
+const PARABOLA_OUTPUT = ParabolicPolygonBuffer(QUAD)
+const PARABOLA_WORKSPACE = Workspace(QUAD)
 const PARABOLA_AREA = smeasure(PARABOLA, QUAD)
 const PARABOLA_MOMENT = moments(PARABOLA, QUAD)[2]
 const MOF_INITIAL = PlanarHS(SVector(cos(1.2), sin(1.2)), 0u"m")
 const MOF_REFERENCE = PlanarHS(SVector(cos(0.73), sin(0.73)), 0.12u"m")
 const MOF_FRACTION = smeasure(MOF_REFERENCE, QUAD) / smeasure(QUAD)
 const MOF_MOMENT = moments(MOF_REFERENCE, QUAD)[2]
+const MOF_WORKSPACE = Workspace(QUAD)
 const PMOF_INITIAL = PlanarHS(SVector(1.0, 0.0), 0u"m")
 const PMOF_FRACTION = PARABOLA_AREA / smeasure(QUAD)
+const PMOF_WORKSPACE = Workspace(QUAD)
 const STENCIL_PARABOLA = Parabola(SVector(0.0, 1.0), 0.1u"m", -0.5u"m^-1", PARABOLA_ORIGIN)
 const STENCIL_FRACTIONS = [smeasure(STENCIL_PARABOLA, cell) / smeasure(cell)
     for cell in RECONSTRUCTION.cells]
-const STENCIL_WORKSPACE = StaticParabolicNgon(RECONSTRUCTION.central, STENCIL_PARABOLA)
+const STENCIL_WORKSPACE = Workspace(RECONSTRUCTION.central)
 const TRIANGLE = Triangle((0., 0.), (1., 0.), (0., 1.))
 
 function lvira_sweep_fixture(; N=64)
@@ -68,8 +76,7 @@ end
 
 function lvira_sweep(mesh, inds, αs; α_tol=1E-8)
     recons = PlanarHS[]
-    workspace = StaticNgon(mesh[1])
-    shift_workspace = MVector{30, Float64}(undef)
+    workspace = Workspace(mesh[1])
     for i = 2 : size(inds, 1)-1, j = 2 : size(inds, 2)-1
         if αs[i, j] < α_tol || αs[i, j] > 1 - α_tol
             continue
@@ -81,7 +88,7 @@ function lvira_sweep(mesh, inds, αs; α_tol=1E-8)
 
         p_recon = lvira(p0, αs[i, j], c, view(αs, i-1:i+1, j-1:j+1),
             view(mesh, inds[i-1:i+1, j-1:j+1][:]);
-            workspace=workspace, shift_workspace=shift_workspace)
+            workspace=workspace)
         push!(recons, p_recon)
     end
 
@@ -96,43 +103,52 @@ SUITE["clip"]["workspace"] = @benchmarkable intersect!($CLIP_OUTPUT, $QUAD, $HAL
 SUITE["clip"]["parabola_workspace"] = @benchmarkable intersect!($PARABOLA_OUTPUT, $QUAD, $PARABOLA)
 SUITE["clip"]["polygon_convenience"] = @benchmarkable intersect($QUAD, $TRIANGLE)
 SUITE["clip"]["polygon_workspace"] = @benchmarkable intersect!(
-    $CLIP_OUTPUT, $QUAD, $TRIANGLE; workspace=$CLIP_WORKSPACE,
+    $CLIP_OUTPUT, $QUAD, $TRIANGLE; scratch=$CLIP_SCRATCH,
 )
-SUITE["area"]["halfspace"] = @benchmarkable smeasure($HALFSPACE, $QUAD)
-SUITE["area"]["levelset"] = @benchmarkable smeasure($CURVED_LEVELSET, $QUAD)
-SUITE["area"]["parabola"] = @benchmarkable smeasure($PARABOLA, $QUAD; workspace=$PARABOLA_OUTPUT)
-SUITE["moments"]["parabola"] = @benchmarkable moments($PARABOLA, $QUAD; workspace=$PARABOLA_OUTPUT)
+SUITE["area"]["halfspace"] = @benchmarkable smeasure($HALFSPACE, $QUAD; workspace=$QUAD_WORKSPACE)
+SUITE["area"]["levelset"] = @benchmarkable smeasure($CURVED_LEVELSET, $QUAD; workspace=$LEVELSET_WORKSPACE)
+SUITE["area"]["levelset_bool"] = @benchmarkable smeasure($BOOL_LEVELSET, $QUAD; workspace=$LEVELSET_WORKSPACE)
+SUITE["area"]["parabola"] = @benchmarkable smeasure($PARABOLA, $QUAD; workspace=$PARABOLA_WORKSPACE)
+SUITE["moments"]["parabola"] = @benchmarkable moments($PARABOLA, $QUAD; workspace=$PARABOLA_WORKSPACE)
 SUITE["shift"]["workspace"] = @benchmarkable shift(
-    $QUAD, $SHIFT_NORMAL, $SHIFT_AREA;
-    workspace=$SHIFT_WORKSPACE, shift_workspace=$SHIFT_SCRATCH,
+    $QUAD, $SHIFT_NORMAL, $SHIFT_AREA; workspace=$SHIFT_WORKSPACE,
 )
 SUITE["reconstruction"]["lvira"] = @benchmarkable lvira(
     $RECONSTRUCTION.initial,
     $RECONSTRUCTION.fractions[5],
     $RECONSTRUCTION.central,
     $RECONSTRUCTION.fractions,
-    $RECONSTRUCTION.cells;
+    $RECONSTRUCTION.cell_vector;
+    areas=$RECONSTRUCTION.cell_areas,
     workspace=$RECONSTRUCTION.workspace,
-    shift_workspace=$RECONSTRUCTION.shifts,
+)
+SUITE["reconstruction"]["lvira_subdomain"] = @benchmarkable lvira(
+    $RECONSTRUCTION.initial,
+    $RECONSTRUCTION.fractions[5],
+    $RECONSTRUCTION.central,
+    $RECONSTRUCTION.fractions,
+    $RECONSTRUCTION.cells;
+    areas=$RECONSTRUCTION.cell_areas,
+    workspace=$RECONSTRUCTION.workspace_subdomain,
 )
 SUITE["reconstruction"]["mof"] = @benchmarkable mof(
     $MOF_INITIAL, $MOF_FRACTION, $MOF_MOMENT, $QUAD;
-    workspace=$CLIP_WORKSPACE, shift_workspace=$SHIFT_SCRATCH,
+    workspace=$MOF_WORKSPACE,
 )
 SUITE["reconstruction"]["pmof"] = @benchmarkable pmof(
     $PMOF_INITIAL, $PMOF_FRACTION, $PARABOLA_MOMENT, $PARABOLA.curvature, $QUAD;
-    origin=$PARABOLA_ORIGIN, workspace=$PARABOLA_OUTPUT,
+    origin=$PARABOLA_ORIGIN, workspace=$PMOF_WORKSPACE,
 ) samples=1_000 evals=1
 SUITE["reconstruction"]["plvira"] = @benchmarkable plvira(
     $PMOF_INITIAL, $STENCIL_FRACTIONS[5], $STENCIL_PARABOLA.curvature,
     $RECONSTRUCTION.central, $STENCIL_FRACTIONS, $RECONSTRUCTION.cells;
-    cmeasures=$RECONSTRUCTION.cell_areas, origin=$PARABOLA_ORIGIN,
+    areas=$RECONSTRUCTION.cell_areas, origin=$PARABOLA_ORIGIN,
     workspace=$STENCIL_WORKSPACE,
 ) samples=1_000 evals=1
 SUITE["reconstruction"]["prost"] = @benchmarkable prost(
     $PMOF_INITIAL, $STENCIL_FRACTIONS[5], $RECONSTRUCTION.central,
     $STENCIL_FRACTIONS, $RECONSTRUCTION.cells;
-    cmeasures=$RECONSTRUCTION.cell_areas, origin=$PARABOLA_ORIGIN,
+    areas=$RECONSTRUCTION.cell_areas, origin=$PARABOLA_ORIGIN,
     curvature_bounds=(-1u"m^-1", 1u"m^-1"), maxiters=100,
     workspace=$STENCIL_WORKSPACE,
 ) samples=1_000 evals=1

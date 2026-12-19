@@ -1,71 +1,110 @@
-"""
-    symmetric_difference(Φ, p, c)
+struct _NegatedLevelSet{F}
+    f::F
+end
 
-Computes the area of the symmetric difference between the halfspace defined by Φ and p
-within c. I.e. the following symmetric difference is computed
-    {𝐱 ∈ c | Φ(𝐱) ≤ 0} Δ {𝐱 ∈ c | p.𝛈 ⋅ 𝐱 - p.shift ≤ 0}
-"""
-function symmetric_difference(Φ::F, p::PlanarHS{2}, c::Ngon) where {F}
-    c_p = c ∩ p
-    c_not_p = c ∩ complement(p)
-
-    function not_Φ(x, y)
-        value = Φ(x, y)
-        return value isa Bool ? !value : -value
-    end
-
-    M = zero(smeasure(c))
-    if !isnothing(c_not_p)
-        M += abs(smeasure(Φ, c_not_p))
-    end
-
-    if !isnothing(c_p)
-        M += abs(smeasure(not_Φ, c_p))
-    end
-
-    return M
+@inline function (neg::_NegatedLevelSet)(x, y)
+    value = neg.f(x, y)
+    return value isa Bool ? !value : -value
 end
 
 """
-    symmetric_difference(p1, p2, c)
+    symmetric_difference(Φ, p::PlanarHS, cell; nref=8, workspace)
+    symmetric_difference(p1::PlanarHS, p2::PlanarHS, cell; workspace)
 
-Computes the area of the symmetric difference between the halfspace defined by p1 and p2
-within c. I.e. the following symmetric difference is computed
-    {𝐱 ∈ c | p1.𝛈 ⋅ 𝐱 - p1.shift ≤ 0} Δ {𝐱 ∈ c | p2.𝛈 ⋅ 𝐱 - p2.shift ≤ 0}
-"""
-function symmetric_difference(p1::PlanarHS{2}, p2::PlanarHS{2}, c::Ngon)
-    c_p1 = c ∩ p1
-    c_not_p1 = c ∩ complement(p1)
-
-    M = zero(smeasure(c))
-    if !isnothing(c_not_p1)
-        M += abs(smeasure(p2, c_not_p1))
-    end
-
-    if !isnothing(c_p1)
-        M += abs(smeasure(complement(p2), c_p1))
-    end
-
-    return M
-end
-
-"""
-    moments(c)
-
-Zeroth and first order moments of Ngon `c`.
+Return the area (squared length units) of the symmetric difference inside the
+convex, counter-clockwise `cell` between two regions: either the level set `Φ`
+and the half-space `p`, or the half-spaces `p1` and `p2`. For real-valued `Φ`,
+`Φ(x, y) ≤ 0` is inside; for a Boolean predicate, `true` is inside. `nref` is
+the number of edge subdivisions used for the level-set area and `workspace` is
+reusable scratch storage.
 
 # Examples
-```julia-repl
-julia> poly = Triangle((0, 0), (1, 0), (0, 1))
-julia> moments(poly)
-(0.5 m^2, [0.16666666666666666 m^3, 0.16666666666666666 m^3])
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+p1 = PlanarHS(SVector(0.0, 1.0), 0.5u"m")
+p2 = PlanarHS(SVector(0.0, 1.0), 0.4u"m")
+symmetric_difference(p1, p2, cell)   # 0.1 m²
 ```
 """
-function moments(c::Ngon)
-    verts = vertices(c)
-    fallback = (zero(verts[1].coords.x * verts[1].coords.y),
-        SVector(zero(verts[1].coords.x^2 * verts[1].coords.y),
-            zero(verts[1].coords.x * verts[1].coords.y^2)))
+function symmetric_difference(Φ::F, p::PlanarHS{2}, c::Cell;
+    nref::Int=8,
+    workspace::Workspace=Workspace(c),
+) where {F}
+    clip = workspace.clip
+    M = _zero_area(_point_type(c))
+
+    intersect!(clip, c, complement(p))
+    if clip.nr_verts ≥ 3
+        M += abs(smeasure(Φ, vertices(clip); nref=nref, workspace=workspace))
+    end
+
+    intersect!(clip, c, p)
+    if clip.nr_verts ≥ 3
+        M += abs(smeasure(_NegatedLevelSet(Φ), vertices(clip);
+            nref=nref, workspace=workspace))
+    end
+
+    return M
+end
+
+function _symmetric_difference(p1::PlanarHS{2}, p2::PlanarHS{2}, c::Cell,
+    workspace::Workspace)
+    clip = workspace.clip
+    scratch = workspace.scratch
+    M = _zero_area(_point_type(c))
+
+    intersect!(clip, c, complement(p1))
+    if clip.nr_verts ≥ 3
+        intersect!(scratch, clip, p2)
+        M += abs(smeasure(scratch))
+    end
+
+    intersect!(clip, c, p1)
+    if clip.nr_verts ≥ 3
+        intersect!(scratch, clip, complement(p2))
+        M += abs(smeasure(scratch))
+    end
+
+    return M
+end
+
+function symmetric_difference(p1::PlanarHS{2}, p2::PlanarHS{2}, c::Cell;
+    workspace::Workspace=Workspace(c))
+    return _symmetric_difference(p1, p2, c, workspace)
+end
+
+function symmetric_difference(p1::PlanarHS{2}, p2::PlanarHS{2}, c::Ngon;
+    workspace::Workspace=Workspace(c))
+    return _symmetric_difference(p1, p2, c, workspace)
+end
+
+"""
+    moments(cell_or_buffer)
+    moments(region, cell; workspace)
+
+Return `(area, first_moment)` for a polygon cell or buffer or for the part of
+the convex, counter-clockwise `cell` where `region` (`PlanarHS` or `Parabola`)
+is liquid. `area` is the signed area and `first_moment` is the global first
+moment `∫ x dA` in global coordinates (not relative to the centroid), with
+units of area times length. `workspace::Workspace` is reusable scratch storage.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, Unitful
+cell = Triangle((0, 0), (1, 0), (0, 1))
+area, moment = moments(cell)   # (0.5 m², [1/6, 1/6] m³)
+```
+"""
+function moments(c::Cell)
+    verts = _vertices(c)
+    if isempty(verts)
+        fallback = _zero_moments(_point_type(c))
+    else
+        x = verts[1].coords.x
+        y = verts[1].coords.y
+        fallback = (zero(x * y), SVector(zero(x^2 * y), zero(x * y^2)))
+    end
     return _polygon_moments(verts, length(verts), fallback)
 end
 

@@ -1,78 +1,132 @@
 """
-    lvira(initial, fraction, cell, neighbor_fractions, neighbor_cells;
-          cell_areas=smeasure.(neighbor_cells), workspace, shift_workspace)
+    lvira(initial::PlanarHS, fraction, cell, neighbor_fractions, neighbor_cells;
+          areas=nothing, xatol=√eps(), maxiters=25, step_max=0.5, workspace)
 
-Reconstruct a planar interface in `cell` with LVIRA. `fraction` must be
-strictly between zero and one. Reuse the optional workspaces in a cell loop.
+Reconstruct a planar interface in the convex, counter-clockwise `cell` with
+LVIRA from a volume fraction `fraction` strictly between 0 and 1 and neighbor
+fractions `neighbor_fractions` over `neighbor_cells` (an indexable collection
+of cells). `areas` are the neighbor cell areas, computed into the workspace
+when `nothing`; `xatol` is the angle tolerance, `maxiters` and `step_max` bound
+the one-dimensional search, and a reusable `workspace::Workspace` makes cell
+loops allocation-free.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+truth = PlanarHS(SVector(cos(0.73), sin(0.73)), 0.12u"m")
+fractions = [smeasure(truth, c) / smeasure(c) for c in mesh]
+guess = PlanarHS(SVector(1.0, 0.0), 0u"m")
+plane = lvira(guess, fractions[5], mesh[5], fractions, view(mesh, 1:9))
+```
 """
-function lvira(p0::PlanarHS{2}, α_central::T, c_central::Ngon,
-    αs::AbstractArray{T}, cs::Union{SubDomain, AbstractArray{<:Ngon}},
-    cmeasures::AbstractArray{Q}=smeasure.(cs);
-    verbose::Bool=false,
-    xatol::Real=√eps(T),
-    workspace::StaticNgon=StaticNgon(c_central),
-    shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, length(c_central.vertices)),
-) where {T<:Real, Q<:Quantity}
-    _validate_reconstruction_inputs(α_central, αs, cs, cmeasures)
+function lvira(p0::PlanarHS{2}, α_central::Real, c_central::Cell,
+    αs::AbstractArray{<:Real}, cs;
+    areas::Union{Nothing,AbstractArray}=nothing,
+    xatol::Real=√eps(typeof(float(α_central))),
+    maxiters::Integer=25,
+    step_max::Real=.5,
+    workspace::Workspace=Workspace(c_central),
+)
+    _validate_reconstruction_inputs(α_central, αs, cs, areas)
+    _gather_stencil!(workspace, cs, areas)
     ref_vol = smeasure(c_central) * α_central
 
-    wrapped_costfun(θ::Real) = lvira_costfun(PlanarHS(θ, ref_vol, c_central; workspace=workspace, shift_workspace=shift_workspace), cs, αs, cmeasures, c_central, workspace=workspace)
+    wrapped_costfun(θ::Real) = _lvira_costfun(
+        PlanarHS(θ, ref_vol, c_central; workspace=workspace),
+        αs, workspace, c_central)
 
     θ0 = GeometricVOF.normal_to_angle(p0.𝛈)
-    θ = brent_min(wrapped_costfun, θ0; xatol=xatol, maxiters=25, step_max=.5, verbose=verbose)
+    θ = brent_min(wrapped_costfun, θ0; xatol=xatol, maxiters=maxiters, step_max=step_max)
 
-    return PlanarHS(θ, ref_vol, c_central; workspace=workspace, shift_workspace=shift_workspace)
+    return PlanarHS(θ, ref_vol, c_central; workspace=workspace)
 end
 
-function _validate_reconstruction_inputs(α_central, αs, cs, cmeasures)
+function _validate_reconstruction_inputs(α_central, αs, cs, areas)
     zero(α_central) < α_central < one(α_central) || throw(DomainError(α_central,
         "LVIRA reconstruction requires a volume fraction strictly between zero and one"))
-    length(αs) == length(cs) == length(cmeasures) || throw(DimensionMismatch(
-        "neighbor fractions, cells, and cell areas must have the same length"))
+    _validate_stencil_lengths(αs, cs, areas)
     return nothing
 end
 
-function lvira_costfun(p::PlanarHS{2}, cs::Union{SubDomain, AbstractArray{<:Ngon}}, αs::AbstractArray{T},
-    cmeasures::AbstractArray{Q}, c_central::Ngon;
-    workspace::StaticNgon=StaticNgon(c_central),
-) where {T<:Real, Q<:Quantity}
-    _lvira_costfun(p, cs, αs, cmeasures, c_central; workspace=workspace)
+function _validate_stencil_lengths(αs, cs, areas)
+    n = length(cs)
+    length(αs) == n || throw(DimensionMismatch(
+        "neighbor fractions, cells, and cell areas must have the same length"))
+    if !isnothing(areas) && length(areas) != n
+        throw(DimensionMismatch(
+            "neighbor fractions, cells, and cell areas must have the same length"))
+    end
+    return nothing
 end
 
-function lvira_costfun(p::PlanarHS{2}, cs::AbstractVector{<:StaticNgon},
-    αs::AbstractVector{T}, cmeasures::AbstractVector{Q}, c_central::StaticNgon;
-    workspace::StaticNgon=StaticNgon(eltype(c_central.vertices), capacity(c_central) + 2),
-) where {T<:Real, Q<:Quantity}
-    _lvira_costfun(p, cs, αs, cmeasures, c_central; workspace=workspace)
+function _gather_stencil!(workspace::Workspace, cells, areas)
+    n = length(cells)
+    offsets = workspace.stencil_offsets
+    length(offsets) < n + 1 && resize!(offsets, n + 1)
+    total = 0
+    @inbounds offsets[1] = 1
+    for k in 1:n
+        c = cells[k]
+        total += length(_vertices(c))
+        @inbounds offsets[k + 1] = total + 1
+    end
+    stencil_vertices = workspace.stencil_vertices
+    resize!(stencil_vertices, total)
+    stencil_areas = workspace.stencil_areas
+    resize!(stencil_areas, n)
+    pos = 1
+    for k in 1:n
+        c = cells[k]
+        verts = _vertices(c)
+        nverts = length(verts)
+        @inbounds for index in 1:nverts
+            stencil_vertices[pos] = verts[index]
+            pos += 1
+        end
+        if isnothing(areas)
+            stencil_areas[k] = smeasure(c)
+        else
+            stencil_areas[k] = areas[k]
+        end
+    end
+    return workspace
 end
 
-function _lvira_costfun(p::PlanarHS{2}, cs, αs, cmeasures, c_central; workspace)
+function _lvira_costfun(p::PlanarHS{2}, αs, workspace::Workspace, c_central::Cell)
     err  = 0.0
     derr = 0.0
+    clip = workspace.clip
 
-    intersect!(workspace, c_central, p)
+    intersect!(clip, c_central, p)
 
     # Centroid of the central interface edge — computed inline to avoid Segment/centroid allocs
-    ci1 = workspace.vertices[workspace.interface_index]
-    ci2 = workspace.vertices[mod1(workspace.interface_index + 1, workspace.nr_verts)]
+    ci1 = clip.vertices[clip.interface_index]
+    ci2 = clip.vertices[mod1(clip.interface_index + 1, clip.nr_verts)]
     tangent = SVector(-p.𝛈[2], p.𝛈[1])
 
     dshift = tangent[1] * (ci1.coords.x + ci2.coords.x) / 2 +
              tangent[2] * (ci1.coords.y + ci2.coords.y) / 2  # tangent ⋅ centroid(c_iface)
-    for (c, α, cmeas) ∈ zip(cs, αs, cmeasures)
-        intersect!(workspace, c, p)
+
+    stencil_vertices = workspace.stencil_vertices
+    offsets = workspace.stencil_offsets
+    stencil_areas = workspace.stencil_areas
+    for (k, α) in enumerate(αs)
+        c = view(stencil_vertices, offsets[k]:offsets[k + 1] - 1)
+        cmeas = stencil_areas[k]
+        intersect!(clip, c, p)
         ω = 1 / (α * (1 - α) + 1E-2)
-        if workspace.nr_verts < 3
+        if clip.nr_verts < 3
             # A wholly excluded cell has clipped fraction 0, so its error is -α.
             err += ω * α^2
             continue
         end
-        err_local = smeasure(workspace) / cmeas - α
+        err_local = smeasure(clip) / cmeas - α
 
-        # If workspace.interface_index == 0 then there is no interface inside this cell
-        if workspace.interface_index > 0
-            iv1 = workspace.vertices[workspace.interface_index]
-            iv2 = workspace.vertices[mod1(workspace.interface_index + 1, workspace.nr_verts)]
+        # If clip.interface_index == 0 then there is no interface inside this cell
+        if clip.interface_index > 0
+            iv1 = clip.vertices[clip.interface_index]
+            iv2 = clip.vertices[mod1(clip.interface_index + 1, clip.nr_verts)]
             idx = iv2.coords.x - iv1.coords.x
             idy = iv2.coords.y - iv1.coords.y
             iface_area = sqrt(idx^2 + idy^2)   # ≡ Meshes.measure(Segment(iv1,iv2))
@@ -95,7 +149,7 @@ end
     return nothing
 end
 
-function _parabolic_monomials(poly::StaticParabolicNgon)
+function _parabolic_monomials(poly::ParabolicPolygonBuffer)
     p = poly.curve
     τ0 = zero(p.shift)
     i0 = zero(τ0)
@@ -104,7 +158,7 @@ function _parabolic_monomials(poly::StaticParabolicNgon)
     i3 = zero(τ0^4)
     i4 = zero(τ0^5)
     i5 = zero(τ0^6)
-    for index in 1:poly.nr_verts
+    @inbounds for index in 1:poly.nr_verts
         poly.parabolic_faces[index] || continue
         v1 = poly.vertices[index]
         v2 = poly.vertices[mod1(index + 1, poly.nr_verts)]
@@ -120,7 +174,7 @@ function _parabolic_monomials(poly::StaticParabolicNgon)
     return i0, i1, i2, i3, i4, i5
 end
 
-function _parabolic_shift_derivatives(poly::StaticParabolicNgon)
+function _parabolic_shift_derivatives(poly::ParabolicPolygonBuffer)
     i0, i1, i2, i3, _, _ = _parabolic_monomials(poly)
     p = poly.curve
     i0 == zero(i0) && return zero(p.shift), zero(p.shift^2)
@@ -129,7 +183,7 @@ function _parabolic_shift_derivatives(poly::StaticParabolicNgon)
     return poly.complement ? -raw_angle : raw_angle, curvature
 end
 
-function _parabolic_volume_derivatives(poly::StaticParabolicNgon, dshift_angle, dshift_curvature)
+function _parabolic_volume_derivatives(poly::ParabolicPolygonBuffer, dshift_angle, dshift_curvature)
     i0, i1, i2, i3, _, _ = _parabolic_monomials(poly)
     p = poly.curve
     dshift = poly.complement ? -dshift_angle : dshift_angle
@@ -138,7 +192,7 @@ function _parabolic_volume_derivatives(poly::StaticParabolicNgon, dshift_angle, 
     return poly.complement ? -raw_angle : raw_angle, curvature
 end
 
-function _parabolic_first_moment_angle_derivative(poly::StaticParabolicNgon, dshift_angle)
+function _parabolic_first_moment_angle_derivative(poly::ParabolicPolygonBuffer, dshift_angle)
     i0, i1, i2, i3, i4, i5 = _parabolic_monomials(poly)
     p = poly.curve
     dshift = poly.complement ? -dshift_angle : dshift_angle
@@ -151,7 +205,7 @@ function _parabolic_first_moment_angle_derivative(poly::StaticParabolicNgon, dsh
     return poly.complement ? -derivative : derivative
 end
 
-function _planar_first_moment_angle_derivative(poly::StaticNgon, p::PlanarHS)
+function _planar_first_moment_angle_derivative(poly::PolygonBuffer, p::PlanarHS)
     poly.interface_index == 0 && return SVector(zero(p.shift^3), zero(p.shift^3))
     v1 = poly.vertices[poly.interface_index]
     v2 = poly.vertices[mod1(poly.interface_index + 1, poly.nr_verts)]
@@ -169,71 +223,76 @@ function _planar_first_moment_angle_derivative(poly::StaticNgon, p::PlanarHS)
 end
 
 """
-    mof(initial, fraction, first_moment, cell; workspace, shift_workspace)
+    mof(initial::PlanarHS, fraction, first_moment, cell; workspace, xatol=√eps(),
+        maxiters=25, step_max=0.5)
 
-Moment-of-fluid (MOF) reconstruction of a planar interface.  `first_moment`
-is the liquid first moment (not its centroid) in the global coordinate system.
-The returned `PlanarHS` has the requested liquid volume and minimizes the
-Euclidean first-moment mismatch.
+Reconstruct a planar interface in `cell` from a volume fraction strictly
+between 0 and 1 and the liquid `first_moment` (global `∫ x dA`, not its
+centroid). The returned `PlanarHS` has the requested liquid volume and
+minimizes the Euclidean first-moment mismatch; `xatol` is the angle tolerance,
+`maxiters` and `step_max` bound the search, and `workspace::Workspace` is
+reusable scratch storage.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+truth = PlanarHS(SVector(cos(0.7), sin(0.7)), 0.55u"m")
+α = smeasure(truth, cell) / smeasure(cell)
+plane = mof(PlanarHS(SVector(1.0, 0.0), 0u"m"), α, moments(truth, cell)[2], cell)
+```
 """
-function mof(p0::PlanarHS{2}, α::Real, first_moment, c::Ngon;
-    workspace::StaticNgon=StaticNgon(c),
-    shift_workspace::AbstractVector{<:Real}=Vector{Float64}(undef, length(c.vertices)),
+function mof(p0::PlanarHS{2}, α::Real, first_moment, c::Cell;
+    workspace::Workspace=Workspace(c),
     xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
     step_max::Real=.5,
-    verbose::Bool=false,
 )
     _validate_fraction(α)
     cell_area = abs(smeasure(c))
     target_area = α * cell_area
     moment_scale = cell_area * sqrt(cell_area)
     cost_and_derivative(θ) = begin
-        p = PlanarHS(θ, target_area, c; workspace=workspace, shift_workspace=shift_workspace)
-        intersect!(workspace, c, p)
-        _, reconstructed_moment = moments(workspace)
+        p = PlanarHS(θ, target_area, c; workspace=workspace)
+        clip = workspace.clip
+        intersect!(clip, c, p)
+        _, reconstructed_moment = moments(clip)
         difference = (reconstructed_moment - first_moment) / moment_scale
-        derivative = _planar_first_moment_angle_derivative(workspace, p) / moment_scale
+        derivative = _planar_first_moment_angle_derivative(clip, p) / moment_scale
         return sum(abs2, difference), 2 * dot(difference, derivative)
     end
     θ = brent_min(cost_and_derivative, normal_to_angle(p0.𝛈);
-        xatol=xatol, maxiters=maxiters, step_max=step_max, verbose=verbose)
-    return PlanarHS(θ, target_area, c; workspace=workspace, shift_workspace=shift_workspace)
-end
-
-function _parabolic_workspace(c::Ngon, p::Parabola, cs=())
-    nvertices = length(c.vertices)
-    for neighbor in cs
-        nvertices = max(nvertices, length(neighbor.vertices))
-    end
-    return StaticParabolicNgon(c, p, max(8, 3nvertices))
+        xatol=xatol, maxiters=maxiters, step_max=step_max)
+    return PlanarHS(θ, target_area, c; workspace=workspace)
 end
 
 """
-    pmof(initial, fraction, first_moment, curvature, cell; origin, workspace)
+    pmof(initial::PlanarHS, fraction, first_moment, curvature, cell;
+         origin=centroid(cell), workspace, xatol=√eps(), maxiters=25, step_max=0.5)
 
-Parabolic MOF (PMOF) reconstruction.  As in the restricted `Q²_κ` method in
-the paper, the curvature is an explicit input; volume fraction and first
-moment alone do not determine its sign.  `origin` only sets the local
-coordinate frame and defaults to `centroid(cell)`.
+Parabolic MOF (PMOF) reconstruction in `cell` from a volume fraction strictly
+between 0 and 1, the global liquid `first_moment`, and a supplied `curvature`
+(inverse-length units; as in the restricted `Q²_κ` method volume fraction and
+first moment alone do not fix its sign). `origin` sets the local parabolic
+coordinate frame and defaults to the cell centroid; `workspace::Workspace` is
+reusable scratch storage and `xatol`, `maxiters`, `step_max` control the angle
+search.
 """
-function pmof(p0::PlanarHS{2}, α::Real, first_moment, curvature::Quantity, c::Ngon;
-    origin::Point=centroid(c),
-    workspace::Union{Nothing,StaticParabolicNgon}=nothing,
+function pmof(p0::PlanarHS{2}, α::Real, first_moment, curvature::Quantity, c::Cell;
+    origin::Point=_cell_centroid(c),
+    workspace::Workspace=Workspace(c),
     xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
     step_max::Real=.5,
-    verbose::Bool=false,
 )
     _validate_fraction(α)
     cell_area = abs(smeasure(c))
     target_area = α * cell_area
     moment_scale = cell_area * sqrt(cell_area)
     θ0 = normal_to_angle(p0.𝛈)
-    seed = Parabola(angle_to_normal(θ0), zero(c.vertices[1].coords.x - origin.coords.x), curvature, origin)
-    out = isnothing(workspace) ? _parabolic_workspace(c, seed) : workspace
+    out = workspace.parabolic
     cost_and_derivative(θ) = begin
-        p = _parabola_with_area(θ, curvature, target_area, c, origin; workspace=out)
+        p = _parabola_with_area(θ, curvature, target_area, c, origin; workspace=workspace)
         intersect!(out, c, p)
         _, reconstructed_moment = moments(out)
         difference = (reconstructed_moment - first_moment) / moment_scale
@@ -242,22 +301,30 @@ function pmof(p0::PlanarHS{2}, α::Real, first_moment, curvature::Quantity, c::N
         return sum(abs2, difference), 2 * dot(difference, derivative)
     end
     θ = brent_min(cost_and_derivative, θ0;
-        xatol=xatol, maxiters=maxiters, step_max=step_max, verbose=verbose)
-    return _parabola_with_area(θ, curvature, target_area, c, origin; workspace=out)
+        xatol=xatol, maxiters=maxiters, step_max=step_max)
+    return _parabola_with_area(θ, curvature, target_area, c, origin; workspace=workspace)
 end
 
-function _parabolic_lvira_costfun(p::Parabola, fractions, cells, areas, central, workspace)
-    intersect!(workspace, central, p)
-    dshift_angle, dshift_curvature = _parabolic_shift_derivatives(workspace)
-    cost = zero(smeasure(workspace) / areas[1])
+function _parabolic_lvira_costfun(p::Parabola, fractions, central::Cell,
+    workspace::Workspace)
+    out = workspace.parabolic
+    intersect!(out, central, p)
+    dshift_angle, dshift_curvature = _parabolic_shift_derivatives(out)
+    stencil_areas = workspace.stencil_areas
+    cost = zero(smeasure(out) / stencil_areas[1])
     dangle = zero(cost)
-    dcurvature = zero(cost * central.vertices[1].coords.x)
-    for (α, c, area) in zip(fractions, cells, areas)
-        intersect!(workspace, c, p)
-        error = smeasure(workspace) / area - α
+    central_vertices = _vertices(central)
+    dcurvature = zero(cost * central_vertices[1].coords.x)
+    stencil_vertices = workspace.stencil_vertices
+    offsets = workspace.stencil_offsets
+    @inbounds for (k, α) in enumerate(fractions)
+        c = view(stencil_vertices, offsets[k]:offsets[k + 1] - 1)
+        area = stencil_areas[k]
+        intersect!(out, c, p)
+        error = smeasure(out) / area - α
         weight = 1 / (α * (1 - α) + 1e-2)
         cost += weight * error^2
-        dvolume_angle, dvolume_curvature = _parabolic_volume_derivatives(workspace,
+        dvolume_angle, dvolume_curvature = _parabolic_volume_derivatives(out,
             dshift_angle, dshift_curvature)
         dangle += 2 * weight * error * dvolume_angle / area
         dcurvature += 2 * weight * error * dvolume_curvature / area
@@ -266,89 +333,73 @@ function _parabolic_lvira_costfun(p::Parabola, fractions, cells, areas, central,
 end
 
 """
-    plvira(initial, fraction, curvature, cell, neighbor_fractions, neighbor_cells;
-           cmeasures=smeasure.(neighbor_cells), origin, workspace)
+    plvira(initial::PlanarHS, fraction, curvature, cell, neighbor_fractions,
+           neighbor_cells; areas=nothing, origin=centroid(cell), xatol=√eps(),
+           maxiters=25, step_max=0.5, workspace)
 
-Parabolic LVIRA (PLVIRA) reconstruction with a supplied curvature.  It fits
-the volume fractions in the neighboring stencil while enforcing the central
-cell fraction exactly.
+Parabolic LVIRA (PLVIRA) reconstruction in `cell` with a supplied `curvature`
+(inverse-length units), a central volume fraction strictly between 0 and 1,
+and neighbor fractions over `neighbor_cells`, enforcing the central cell
+fraction exactly. `areas` are neighbor cell areas computed into the workspace
+when `nothing`; `origin` sets the local frame (default cell centroid); `xatol`,
+`maxiters`, `step_max` control the search and `workspace::Workspace` is
+reusable scratch storage.
 """
-function plvira(p0::PlanarHS{2}, α::Real, curvature::Quantity, c::Ngon,
-    αs::AbstractArray{<:Real}, cs::Union{SubDomain,AbstractArray{<:Ngon}};
-    cmeasures::AbstractArray{<:Quantity}=smeasure.(cs),
-    origin::Point=centroid(c),
-    workspace::Union{Nothing,StaticParabolicNgon}=nothing,
+function plvira(p0::PlanarHS{2}, α::Real, curvature::Quantity, c::Cell,
+    αs::AbstractArray{<:Real}, cs;
+    areas::Union{Nothing,AbstractArray}=nothing,
+    origin::Point=_cell_centroid(c),
+    workspace::Workspace=Workspace(c),
     xatol::Real=√eps(typeof(float(α))),
     maxiters::Integer=25,
     step_max::Real=.5,
-    verbose::Bool=false,
 )
     _validate_fraction(α)
-    length(αs) == length(cs) == length(cmeasures) || throw(DimensionMismatch(
-        "neighbor fractions, cells, and cell areas must have the same length"))
+    _validate_stencil_lengths(αs, cs, areas)
+    _gather_stencil!(workspace, cs, areas)
     target_area = α * smeasure(c)
     θ0 = normal_to_angle(p0.𝛈)
-    seed = Parabola(angle_to_normal(θ0), zero(c.vertices[1].coords.x - origin.coords.x), curvature, origin)
-    out = isnothing(workspace) ? _parabolic_workspace(c, seed, cs) : workspace
     cost_and_derivative(θ) = begin
-        p = _parabola_with_area(θ, curvature, target_area, c, origin; workspace=out)
-        cost, derivative, _ = _parabolic_lvira_costfun(p, αs, cs, cmeasures, c, out)
+        p = _parabola_with_area(θ, curvature, target_area, c, origin; workspace=workspace)
+        cost, derivative, _ = _parabolic_lvira_costfun(p, αs, c, workspace)
         return cost, derivative
     end
     θ = brent_min(cost_and_derivative, θ0;
-        xatol=xatol, maxiters=maxiters, step_max=step_max, verbose=verbose)
-    return _parabola_with_area(θ, curvature, target_area, c, origin; workspace=out)
+        xatol=xatol, maxiters=maxiters, step_max=step_max)
+    return _parabola_with_area(θ, curvature, target_area, c, origin; workspace=workspace)
 end
 
 """
-    prost(initial, fraction, cell, neighbor_fractions, neighbor_cells;
-          curvature_bounds, cmeasures=smeasure.(neighbor_cells), origin)
+    prost(initial::PlanarHS, fraction, cell, neighbor_fractions, neighbor_cells;
+          curvature_bounds=(-8/√A, 8/√A), areas=nothing, origin=centroid(cell),
+          maxiters=100, workspace)
 
-Full quadratic (`Q²`) parabolic reconstruction.  PROST jointly searches the
-normal and curvature that minimize the LVIRA volume mismatch.  Supplying
-physical `curvature_bounds` is recommended when a stencil has more than one
-plausible parabolic fit. The coupled solve is performed by `Optim.jl`'s
-bounded L-BFGS implementation using the analytic cost gradient.
+Full quadratic (`Q²`) parabolic reconstruction in `cell` from a central volume
+fraction strictly between 0 and 1 and neighbor fractions over
+`neighbor_cells`. PROST jointly searches the normal and curvature minimizing
+the LVIRA volume mismatch with Optim.jl's bounded L-BFGS using the analytic
+cost gradient; `using Optim` must be run first (otherwise this function throws
+an `ArgumentError`). `curvature_bounds` are physical inverse-length bounds
+(default `±8/√A` with `A = smeasure(cell)`); `areas` are neighbor cell areas
+computed into the workspace when `nothing`; `origin` defaults to the cell
+centroid; `maxiters` limits Optim iterations and `workspace::Workspace` is
+reusable scratch storage.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful, Optim
+mesh = CartesianGrid((3, 3), (-0.5, -0.5), (1 / 3, 1 / 3))
+truth = Parabola(SVector(0.0, 1.0), 0.1u"m", -0.5u"m^-1", Point(0u"m", 0u"m"))
+fractions = [smeasure(truth, c) / smeasure(c) for c in mesh]
+guess = PlanarHS(SVector(1.0, 0.0), 0u"m")
+curve = prost(guess, fractions[5], mesh[5], fractions, view(mesh, 1:9);
+              curvature_bounds=(-1u"m^-1", 1u"m^-1"))
+```
 """
-function prost(p0::PlanarHS{2}, α::Real, c::Ngon,
-    αs::AbstractArray{<:Real}, cs::Union{SubDomain,AbstractArray{<:Ngon}};
-    cmeasures::AbstractArray{<:Quantity}=smeasure.(cs),
-    curvature_bounds=nothing,
-    origin::Point=centroid(c),
-    workspace::Union{Nothing,StaticParabolicNgon}=nothing,
-    maxiters::Integer=100,
-)
-    _validate_fraction(α)
-    length(αs) == length(cs) == length(cmeasures) || throw(DimensionMismatch(
-        "neighbor fractions, cells, and cell areas must have the same length"))
-    target_area = α * smeasure(c)
-    scale = sqrt(abs(smeasure(c)))
-    raw_κbounds = isnothing(curvature_bounds) ? (-8 / scale, 8 / scale) : curvature_bounds
-    κbounds = (float(raw_κbounds[1]), float(raw_κbounds[2]))
-    κbounds[1] < κbounds[2] || throw(ArgumentError("curvature_bounds must be increasing"))
-    θ0, κ0 = normal_to_angle(p0.𝛈), zero(κbounds[1])
-    seed = Parabola(angle_to_normal(θ0), zero(c.vertices[1].coords.x - origin.coords.x), κ0, origin)
-    out = isnothing(workspace) ? _parabolic_workspace(c, seed, cs) : workspace
-    function cost_and_gradient(x)
-        θ, scaled_curvature = x
-        κ = scaled_curvature / scale
-        p = _parabola_with_area(θ, κ, target_area, c, origin; workspace=out)
-        cost, dangle, dcurvature = _parabolic_lvira_costfun(p, αs, cs, cmeasures, c, out)
-        return cost, dangle, dcurvature / scale
-    end
-    objective(x) = first(cost_and_gradient(x))
-    function gradient!(storage, x)
-        _, dangle, dcurvature = cost_and_gradient(x)
-        storage[1] = dangle
-        storage[2] = dcurvature
-        return storage
-    end
-    lower = [θ0 - π, ustrip(κbounds[1] * scale)]
-    upper = [θ0 + π, ustrip(κbounds[2] * scale)]
-    initial = [θ0, clamp(0.0, lower[2], upper[2])]
-    result = Optim.optimize(objective, gradient!, lower, upper, initial,
-        Optim.Fminbox(Optim.LBFGS(linesearch=Optim.LineSearches.BackTracking())),
-        Optim.Options(iterations=maxiters))
-    θ, scaled_curvature = Optim.minimizer(result)
-    return _parabola_with_area(θ, scaled_curvature / scale, target_area, c, origin; workspace=out)
+function prost end
+
+function prost(args...; kwargs...)
+    isnothing(Base.get_extension(@__MODULE__, :GeometricVOFOptimExt)) &&
+        throw(ArgumentError("prost needs Optim.jl: run `using Optim` first"))
+    throw(MethodError(prost, args))
 end
