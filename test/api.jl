@@ -1,7 +1,8 @@
 @testset "public exports and extension" begin
     expected = [:GeometricVOF, :PlanarHS, :Parabola, :PolygonBuffer,
         :ParabolicPolygonBuffer, :Workspace, :nvertices, :normal, :complement,
-        :distance, :smeasure, :moments, :symmetric_difference, :shift, :lvira,
+        :distance, :smeasure, :moments, :second_moments, :symmetric_difference,
+        :shift, :lvira,
         :mof, :pmof, :plvira, :prost, :donating_region, :donating_region!]
     @test sort(names(GeometricVOF)) == sort(expected)
     @test Base.get_extension(GeometricVOF, :GeometricVOFOptimExt) !== nothing

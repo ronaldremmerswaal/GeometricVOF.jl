@@ -16,7 +16,7 @@ using Unitful
 using StaticArrays
 
 export PlanarHS, Parabola, PolygonBuffer, ParabolicPolygonBuffer, Workspace,
-    nvertices, normal, complement, distance, smeasure, moments,
+    nvertices, normal, complement, distance, smeasure, moments, second_moments,
     symmetric_difference, shift, lvira, mof, pmof, plvira, prost,
     donating_region, donating_region!
 

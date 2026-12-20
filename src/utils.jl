@@ -108,5 +108,39 @@ function moments(c::Cell)
     return _polygon_moments(verts, length(verts), fallback)
 end
 
+"""
+    second_moments(cell_or_buffer, origin::Point)
+
+Return `(area, first_moment, second_moment)` for a planar polygon cell or buffer
+relative to `origin`: `area = ∫ dA`, `first_moment = ∫ (x - origin) dA` as an
+`SVector{2}`, and `second_moment = ∫ (x - origin)(x - origin)ᵀ dA` as a
+symmetric `SMatrix{2,2}`. Results carry area, length-cubed and length-to-the-
+fourth units. The sign follows the vertex order, as for `smeasure`: all three
+are negative for clockwise input. A polygon with fewer than three vertices
+returns zeros of the appropriate types. A `ParabolicPolygonBuffer` is accepted
+only when it has no parabolic face and is not a complement; otherwise an
+`ArgumentError` is thrown.
+
+# Examples
+```julia
+using GeometricVOF, Meshes, StaticArrays, Unitful
+cell = Quadrangle((0, 0), (1, 0), (1, 1), (0, 1))
+origin = Point(0.5, 0.5)
+area, first, second = second_moments(cell, origin)
+# area = 1.0 m², first ≈ [0, 0] m³, second = diag(1/12, 1/12) m⁴
+```
+"""
+function second_moments(c::Cell, origin::Point)
+    verts = _vertices(c)
+    if isempty(verts)
+        fallback = _zero_second_moments(_point_type(c), origin)
+    else
+        fallback = _second_moments_fallback(@inbounds(verts[1]), origin)
+    end
+    return _polygon_second_moments(verts, length(verts), origin, fallback)
+end
+
+second_moments(::Tuple{}, origin::Point) = _zero_second_moments(origin)
+
 angle_to_normal(θ::Number) = SVector{2}(cos(θ), sin(θ))
 normal_to_angle(𝛈::AbstractVector) = atan(𝛈[2], 𝛈[1])

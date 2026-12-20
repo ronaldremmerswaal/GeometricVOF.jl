@@ -80,8 +80,8 @@ println("bytes allocated by a warmed prost call: ",
 
 The package's test suite (`test/allocations.jl`) checks that warmed calls
 allocate nothing for clipping,
-areas, moments, `shift`, level-set areas, the symmetric difference, donating
-regions and all reconstructions except `prost`.
+areas, moments, second moments, `shift`, level-set areas, the symmetric
+difference, donating regions and all reconstructions except `prost`.
 
 ## Threads
 
@@ -122,9 +122,9 @@ extension throws an `ArgumentError` that asks you to load Optim.jl.
 
 GeometricVOF runs a precompilation workload (PrecompileTools.jl) when it is
 installed. It covers clipping by half-spaces, parabolas and polygons, areas and
-moments, `shift`, the symmetric difference, level-set areas, `lvira`, `mof` and
-`donating_region!`, for `Triangle` and `Quadrangle` cells with `Float64`
-coordinates in metres. Other cell or coordinate types, and the parabolic
+moments, second moments, `shift`, the symmetric difference, level-set areas,
+`lvira`, `mof` and `donating_region!`, for `Triangle` and `Quadrangle` cells
+with `Float64` coordinates in metres. Other cell or coordinate types, and the parabolic
 reconstructions, are compiled on their first call.
 
 The benchmark suite in `benchmark/` (see `benchmark/README.md` in the
