@@ -26,6 +26,7 @@ distance
 ```@docs
 smeasure
 moments
+second_moments
 shift
 Base.intersect
 Base.intersect!

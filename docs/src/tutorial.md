@@ -109,6 +109,11 @@ println("first moment: ", Tuple(first_moment))
 println("centroid:     ", Tuple(first_moment / area))
 ```
 
+`second_moments(cell, origin)` returns the signed area, the first moment
+``\int (x - \text{origin}) \, dA`` and the second moment
+``\int (x - \text{origin})(x - \text{origin})^T \, dA`` relative to `origin`, with
+units of length squared, cubed and to the fourth power.
+
 ## Shift for a given area
 
 `shift(cell, normal, area)` solves the inverse problem: it returns the shift

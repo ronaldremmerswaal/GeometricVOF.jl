@@ -33,6 +33,7 @@ const HALFSPACE = PlanarHS(SVector(cos(0.61), sin(0.61)), 0.42u"m")
 const CLIP_OUTPUT = PolygonBuffer(QUAD)
 const CLIP_SCRATCH = PolygonBuffer(QUAD)
 const QUAD_WORKSPACE = Workspace(QUAD)
+const QUAD_CENTROID = centroid(QUAD)
 const SHIFT_WORKSPACE = Workspace(QUAD)
 const SHIFT_NORMAL = SVector(cos(0.61), sin(0.61))
 const SHIFT_AREA = 0.37u"m^2"
@@ -64,6 +65,8 @@ const STENCIL_FRACTIONS = [smeasure(STENCIL_PARABOLA, cell) / smeasure(cell)
     for cell in RECONSTRUCTION.cells]
 const STENCIL_WORKSPACE = Workspace(RECONSTRUCTION.central)
 const TRIANGLE = Triangle((0., 0.), (1., 0.), (0., 1.))
+const CLIPPED_QUAD = PolygonBuffer(QUAD)
+intersect!(CLIPPED_QUAD, QUAD, TRIANGLE)
 
 function lvira_sweep_fixture(; N=64)
     R = 0.25u"m"
@@ -115,6 +118,10 @@ SUITE["area"]["levelset"] = @benchmarkable smeasure($CURVED_LEVELSET, $QUAD; wor
 SUITE["area"]["levelset_bool"] = @benchmarkable smeasure($BOOL_LEVELSET, $QUAD; workspace=$LEVELSET_WORKSPACE)
 SUITE["area"]["parabola"] = @benchmarkable smeasure($PARABOLA, $QUAD; workspace=$PARABOLA_WORKSPACE)
 SUITE["moments"]["parabola"] = @benchmarkable moments($PARABOLA, $QUAD; workspace=$PARABOLA_WORKSPACE)
+SUITE["moments"]["cell"] = @benchmarkable moments($QUAD)
+SUITE["moments"]["buffer"] = @benchmarkable moments($CLIPPED_QUAD)
+SUITE["moments"]["second_moments_cell"] = @benchmarkable second_moments($QUAD, $QUAD_CENTROID)
+SUITE["moments"]["second_moments_buffer"] = @benchmarkable second_moments($CLIPPED_QUAD, $QUAD_CENTROID)
 SUITE["shift"]["workspace"] = @benchmarkable shift(
     $QUAD, $SHIFT_NORMAL, $SHIFT_AREA; workspace=$SHIFT_WORKSPACE,
 )

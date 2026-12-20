@@ -83,7 +83,8 @@ areas = [smeasure(interface, cell; workspace=workspace) for _ in 1:3]
 
 `normal(region)`, `complement(region)`, and `distance(region, point)` expose
 the geometry of `PlanarHS` and `Parabola` regions. `moments` returns the signed
-area and the global first moment `∫ x dA`, not a centroid.
+area and the global first moment `∫ x dA`, not a centroid. `second_moments(cell,
+origin)` returns the area, first moment and second moment about a given origin.
 
 For in-place clipping, use `PolygonBuffer` and `intersect!`:
 

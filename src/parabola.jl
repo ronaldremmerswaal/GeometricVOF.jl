@@ -150,6 +150,71 @@ end
     return area, SVector(moment, moment)
 end
 
+@inline function _zero_second_moments_from(dx, dy)
+    area = zero(dx * dy)
+    first = SVector(zero(dx * dx * dy), zero(dx * dy * dy))
+    xx = zero(dx * dx * dx * dx)
+    yy = zero(dy * dy * dy * dy)
+    xy = zero(dx * dx * dy * dy)
+    second = SMatrix{2,2}(xx, xy, xy, yy)
+    return area, first, second
+end
+
+@inline function _zero_second_moments(::Type{P}, origin::Point) where {P<:Point}
+    dx = zero(_coord_type(P)) - origin.coords.x
+    dy = zero(_coord_type(P)) - origin.coords.y
+    return _zero_second_moments_from(dx, dy)
+end
+
+@inline function _zero_second_moments(origin::Point)
+    return _zero_second_moments_from(
+        zero(origin.coords.x), zero(origin.coords.y))
+end
+
+@inline function _second_moments_fallback(vertex::Point, origin::Point)
+    dx = vertex.coords.x - origin.coords.x
+    dy = vertex.coords.y - origin.coords.y
+    return _zero_second_moments_from(dx, dy)
+end
+
+@inline function _polygon_second_moments(vertices, nverts::Integer,
+    origin::Point, fallback)
+    nverts < 3 && return fallback
+    ox = origin.coords.x
+    oy = origin.coords.y
+    previous = @inbounds vertices[nverts]
+    px = previous.coords.x - ox
+    py = previous.coords.y - oy
+    area = zero(px * py)
+    moment_x = zero(px * px * py)
+    moment_y = zero(px * py * py)
+    moment_xx = zero(px * px * px * py)
+    moment_yy = zero(px * py * py * py)
+    moment_xy = zero(px * px * py * py)
+    @inbounds for index in 1:nverts
+        current = vertices[index]
+        cx = current.coords.x - ox
+        cy = current.coords.y - oy
+        cross = px * cy - py * cx
+        area += cross
+        moment_x += cross * (px + cx)
+        moment_y += cross * (py + cy)
+        moment_xx += cross * (px * px + px * cx + cx * cx)
+        moment_yy += cross * (py * py + py * cy + cy * cy)
+        moment_xy += cross * (2 * px * py + px * cy + cx * py + 2 * cx * cy)
+        px, py = cx, cy
+    end
+    raw_area = area / 2
+    first = SVector(moment_x / 6, moment_y / 6)
+    second = SMatrix{2,2}(moment_xx / 12, moment_xy / 24,
+        moment_xy / 24, moment_yy / 12)
+    return raw_area, first, second
+end
+
+@inline function _point_type(::ParabolicPolygonBuffer{P}) where {P<:Point}
+    return P
+end
+
 
 
 @inline function _parabolic_face_geometry(p::Parabola, v1::Point, v2::Point)
@@ -215,6 +280,22 @@ function moments(poly::ParabolicPolygonBuffer)
     return poly.complement ?
         (poly.original_moments[1] - raw_area, poly.original_moments[2] - raw_moment) :
         (raw_area, raw_moment)
+end
+
+function second_moments(poly::ParabolicPolygonBuffer, origin::Point)
+    if poly.complement
+        throw(ArgumentError("second_moments supports planar polygons only"))
+    end
+    @inbounds for index in 1:poly.nr_verts
+        poly.parabolic_faces[index] &&
+            throw(ArgumentError("second_moments supports planar polygons only"))
+    end
+    if poly.nr_verts == 0
+        fallback = _zero_second_moments(_point_type(poly), origin)
+    else
+        fallback = _second_moments_fallback(@inbounds(poly.vertices[1]), origin)
+    end
+    return _polygon_second_moments(poly.vertices, poly.nr_verts, origin, fallback)
 end
 
 function _parabolic_buffer_raw_area(poly::ParabolicPolygonBuffer)
